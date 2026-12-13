@@ -21,13 +21,14 @@ console = Console() if _rich_available else None
 
 def clear_screen():
     """Clear the terminal screen in a cross‑platform way."""
-    if os.getenv("TERM"):
-        os.system("clear")
-    else:
-        # Fallback for environments without a TERM variable
+    if os.name == 'nt':
+        os.system('cls')
+    elif sys.stdout.isatty() and os.getenv('TERM'):
+        os.system('clear')
+    elif sys.stdout.isatty():
         print("\033[2J\033[H", end="")
 
-def draw_petri_dish(grid, day, total, clusters, avg_cluster_size, growth_rate, cluster_density):
+def draw_petri_dish(grid, day, total, clusters, avg_cluster_size, growth_rate, cluster_density, total_days):
     """Print a coloured grid and a status bar."""
     # Header
     if console:
@@ -66,13 +67,13 @@ def draw_petri_dish(grid, day, total, clusters, avg_cluster_size, growth_rate, c
 
     # Progress bar
     progress_bar_length = 40
-    progress = min(100, day * 10)  # 10% per day, capped at 100
+    progress = min(100, (day / total_days) * 100) if total_days else 100
     filled = int(progress_bar_length * progress // 100)
     bar = "#" * filled + "-" * (progress_bar_length - filled)
     if console:
-        console.print(f"\r[bold]Progress:[/bold] [{bar}] {progress}%,", end="\n")
+        console.print(f"\r[bold]Progress:[/bold] {bar} {progress:.0f}%,", end="\n")
     else:
-        print(f"\rProgress: [{bar}] {progress}%,", end="\n")
+        print(f"\rProgress: [{bar}] {progress:.0f}%,", end="\n")
     if console:
         console.print("\n")
     else:
@@ -175,7 +176,7 @@ def simulate_growth(days=10):
         growth_rate = (total - previous_total) / previous_total if previous_total else 0
         cluster_density = sum(clusters) / (20 * 20) if clusters else 0
 
-        draw_petri_dish(grid, day, total, clusters, avg_cluster_size, growth_rate, cluster_density)
+        draw_petri_dish(grid, day, total, clusters, avg_cluster_size, growth_rate, cluster_density, days)
 
         # Growth logic: first determine new states for single bacteria
         new_grid = [[0] * 20 for _ in range(20)]
@@ -213,6 +214,13 @@ def simulate_growth(days=10):
     if console:
         progress.stop()
 
+    # Recompute metrics for final state
+    total = sum(sum(row) for row in grid)
+    clusters = find_clusters(grid)
+    avg_cluster_size = sum(clusters) / len(clusters) if clusters else 0
+    cluster_density = sum(clusters) / (20 * 20) if clusters else 0
+    growth_rate = (total - previous_total) / previous_total if previous_total else 0
+
     # Final summary
     if console:
         console.print("\n[bold]Simulation complete![/bold]")
@@ -233,14 +241,20 @@ def simulate_growth(days=10):
 
     plot_trend(total_bacteria_over_time)
 
-if __name__ == "__main__":
-    # Allow user to specify number of days via command‑line argument
-    import argparse
+# Positive integer validator for argparse
+def positive_int(value):
+    iv = int(value)
+    if iv <= 0:
+        import argparse
+        raise argparse.ArgumentTypeError("Number of days must be a positive integer")
+    return iv
 
+if __name__ == "__main__":
+    import argparse
     parser = argparse.ArgumentParser(description="Bacteria Growth Simulation")
     parser.add_argument(
         "-d", "--days",
-        type=int,
+        type=positive_int,
         default=10,
         help="Number of days to simulate (default 10)",
     )
