@@ -1,112 +1,248 @@
 #!/usr/bin/env python3
-import time
-import random
 import os
+import random
+import time
 import sys
 
-def clear_screen():
-    os.system('cls' if os.name == 'nt' else 'clear')
+# Try to import rich for enhanced interface
+try:
+    from rich.console import Console
+    from rich.progress import Progress, BarColumn, TextColumn, TimeRemainingColumn
+    from rich.table import Table
+    from rich import box
+    from rich.text import Text
+    _rich_available = True
+except ImportError:
+    _rich_available = False
+    Console = None
 
-def draw_petri_dish(bacteria_grid, day, total_bacteria):
-    # Draw the petri dish with larger clusters
-    print("\n" + "=" * 40)
-    print("Petri Dish Simulation")
-    print("=" * 40)
-    
-    # Create a grid with larger cluster symbols
-    for row in bacteria_grid:
-        line = "|"
-        for cell in row:
-            if cell == 1:
-                line += " O "  # Single bacteria
-            elif cell == 2:
-                # Represent clusters with a larger symbol (e.g., @@)
-                line += " @@ "
-            else:
-                line += "   "  # Empty
-        line += "|"
-        print(line)
-    
-    # Add a legend and summary
-    print("=" * 40)
-    print(f"Day: {day}, Total Bacteria: {total_bacteria}")
-    print("Legend: O = Single Bacteria, @@ = Cluster")
-    
-    # Count clusters and their sizes
+# Create a console instance if rich is available
+console = Console() if _rich_available else None
+
+def clear_screen():
+    """Clear the terminal screen in a cross‑platform way."""
+    if os.getenv("TERM"):
+        os.system("clear")
+    else:
+        # Fallback for environments without a TERM variable
+        print("\033[2J\033[H", end="")
+
+def draw_petri_dish(grid, day, total, clusters, avg_cluster_size, growth_rate, cluster_density):
+    """Print a coloured grid and a status bar."""
+    # Header
+    if console:
+        console.print("\n" + "=" * 50)
+        console.print("[bold cyan]Petri Dish Simulation[/bold cyan]")
+        console.print("=" * 50)
+    else:
+        print("\n" + "=" * 50)
+        print("Petri Dish Simulation")
+        print("=" * 50)
+
+    # Grid representation
+    for row in grid:
+        if console:
+            row_text = Text("|")
+            for cell in row:
+                if cell == 1:
+                    row_text.append(" O ", style="bold green")
+                elif cell == 2:
+                    row_text.append(" @@ ", style="bold yellow")
+                else:
+                    row_text.append("   ")
+            row_text.append("|")
+            console.print(row_text)
+        else:
+            line = "|"
+            for cell in row:
+                if cell == 1:
+                    line += " \033[1;32mO\033[0m "
+                elif cell == 2:
+                    line += " \033[1;33m@@\033[0m "
+                else:
+                    line += "   "
+            line += "|"
+            print(line)
+
+    # Progress bar
+    progress_bar_length = 40
+    progress = min(100, day * 10)  # 10% per day, capped at 100
+    filled = int(progress_bar_length * progress // 100)
+    bar = "#" * filled + "-" * (progress_bar_length - filled)
+    if console:
+        console.print(f"\r[bold]Progress:[/bold] [{bar}] {progress}%,", end="\n")
+    else:
+        print(f"\rProgress: [{bar}] {progress}%,", end="\n")
+    if console:
+        console.print("\n")
+    else:
+        sys.stdout.flush()
+    time.sleep(0.3)
+
+    # Summary
+    if console:
+        console.print("=" * 50)
+        console.print(f"[bold]Day:[/bold] {day}, [bold]Total Bacteria:[/bold] {total}")
+        console.print("\033[1;32mO\033[0m = Single Bacteria, \033[1;33m@@\033[0m = Cluster")
+        console.print(f"[bold]Clusters:[/bold] {len(clusters)}, [bold]Average Cluster Size:[/bold] {avg_cluster_size:.2f}")
+        console.print(f"[bold]Growth Rate:[/bold] {growth_rate:.2f}")
+        console.print(f"[bold]Cluster Density:[/bold] {cluster_density:.4f}")
+        console.print("=" * 50)
+    else:
+        print("=" * 50)
+        print(f"Day: {day}, Total Bacteria: {total}")
+        print("\033[1;32mO\033[0m = Single Bacteria, \033[1;33m@@\033[0m = Cluster")
+        print(f"Clusters: {len(clusters)}, Average Cluster Size: {avg_cluster_size:.2f}")
+        print(f"Growth Rate: {growth_rate:.2f}")
+        print(f"Cluster Density: {cluster_density:.4f}")
+        print("=" * 50)
+
+def plot_trend(data):
+    """Print a simple ASCII trend plot."""
+    if console:
+        console.print("\n[bold]Growth Trend:[/bold]")
+        if not data:
+            return
+        max_val = max(data)
+        scale = 20
+        for i, val in enumerate(data, 1):
+            stars = '*' * int((val / max_val) * scale)
+            console.print(f"Day {i:>2}: {stars}")
+        console.print("=" * 20)
+    else:
+        print("\nGrowth Trend:")
+        if not data:
+            return
+        max_val = max(data)
+        scale = 20
+        for i, val in enumerate(data, 1):
+            stars = '*' * int((val / max_val) * scale)
+            print(f"Day {i:>2}: {stars}")
+        print("=" * 20)
+
+def find_clusters(grid):
+    """Return a list of cluster sizes (connected cells with value 2)."""
     clusters = []
+    visited = [[False] * 20 for _ in range(20)]
     for y in range(20):
         for x in range(20):
-            if bacteria_grid[y][x] == 2:
-                # Find connected clusters
-                cluster_size = 1
+            if grid[y][x] == 2 and not visited[y][x]:
+                size = 0
                 stack = [(x, y)]
-                visited = set()
-                visited.add((x, y))
-                
+                visited[y][x] = True
                 while stack:
                     cx, cy = stack.pop()
-                    for dy in [-1, 0, 1]:
-                        for dx in [-1, 0, 1]:
-                            if dx == 0 and dy == 0:
-                                continue
+                    size += 1
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
                             nx, ny = cx + dx, cy + dy
-                            if 0 <= nx < 20 and 0 <= ny < 20 and bacteria_grid[ny][nx] == 2 and (nx, ny) not in visited:
-                                visited.add((nx, ny))
-                                stack.append((nx, ny))
-                                cluster_size += 1
-                clusters.append(cluster_size)
-    
-    print(f"Clusters: {len(clusters)}, Average Cluster Size: {sum(clusters) / len(clusters) if clusters else 0}")
-    print("=" * 40)
+                            if 0 <= nx < 20 and 0 <= ny < 20:
+                                if grid[ny][nx] == 2 and not visited[ny][nx]:
+                                    visited[ny][nx] = True
+                                    stack.append((nx, ny))
+                clusters.append(size)
+    return clusters
 
-def simulate_growth():
-    # Initialize the petri dish with some bacteria
-    global bacteria_grid
-    bacteria_grid = [[0 for _ in range(20)] for _ in range(20)]
-    # Place a few bacteria at random positions
+def simulate_growth(days=10):
+    """Run the bacteria growth simulation."""
+    grid = [[0] * 20 for _ in range(20)]
+
+    # Seed initial bacteria
     for _ in range(5):
-        x = random.randint(0, 19)
-        y = random.randint(0, 19)
-        bacteria_grid[y][x] = 1
-    
-    for day in range(1, 4):  # Simulate 3 days for testing
+        x, y = random.randint(0, 19), random.randint(0, 19)
+        grid[y][x] = 1
+
+    total_bacteria_over_time = []
+    previous_total = 0
+
+    if console:
+        progress = Progress(
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            TextColumn("{task.percentage:>3.0f}%"),
+            TimeRemainingColumn(),
+        )
+        progress.start()
+        task_id = progress.add_task("[cyan]Simulating...", total=days)
+
+    for day in range(1, days + 1):
         clear_screen()
-        total_bacteria = sum(sum(row) for row in bacteria_grid)
-        draw_petri_dish(bacteria_grid, day, total_bacteria)
-        
-        # Simulate growth: each bacteria has a chance to grow or form a cluster
-        new_grid = [[0 for _ in range(20)] for _ in range(20)]
-        
+        total = sum(sum(row) for row in grid)
+        total_bacteria_over_time.append(total)
+
+        clusters = find_clusters(grid)
+        avg_cluster_size = sum(clusters) / len(clusters) if clusters else 0
+        growth_rate = (total - previous_total) / previous_total if previous_total else 0
+        cluster_density = sum(clusters) / (20 * 20) if clusters else 0
+
+        draw_petri_dish(grid, day, total, clusters, avg_cluster_size, growth_rate, cluster_density)
+
+        # Growth logic: first determine new states for single bacteria
+        new_grid = [[0] * 20 for _ in range(20)]
         for y in range(20):
             for x in range(20):
-                if bacteria_grid[y][x] == 1:
-                    # 70% chance to grow into a cluster
-                    if random.random() < 0.7:
-                        new_grid[y][x] = 2  # Cluster
-                    else:
-                        # 30% chance to stay as single bacteria
-                        new_grid[y][x] = 1
-                elif bacteria_grid[y][x] == 2:
-                    # Clusters can grow into larger clusters
-                    new_grid[y][x] = 2  # Keep cluster
-                    # Spread to adjacent single bacteria
-                    for dy in [-1, 0, 1]:
-                        for dx in [-1, 0, 1]:
+                if grid[y][x] == 1:
+                    new_grid[y][x] = 2 if random.random() < 0.7 else 1
+                elif grid[y][x] == 2:
+                    new_grid[y][x] = 2
+
+        # Spread from existing clusters
+        for y in range(20):
+            for x in range(20):
+                if grid[y][x] == 2:
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
                             nx, ny = x + dx, y + dy
-                            if 0 <= nx < 20 and 0 <= ny < 20 and bacteria_grid[ny][nx] == 1:
+                            if 0 <= nx < 20 and 0 <= ny < 20 and grid[ny][nx] == 1:
                                 new_grid[ny][nx] = 2
-        
+
         # Add new bacteria randomly
         for _ in range(2):
-            x = random.randint(0, 19)
-            y = random.randint(0, 19)
+            x, y = random.randint(0, 19), random.randint(0, 19)
             if new_grid[y][x] == 0:
                 new_grid[y][x] = 1
-        
-        bacteria_grid = new_grid
-        time.sleep(1)  # Pause for 1 second between days
+
+        grid = new_grid
+        previous_total = total
+
+        if console:
+            progress.update(task_id, advance=1)
+
+        time.sleep(1)
+
+    if console:
+        progress.stop()
+
+    # Final summary
+    if console:
+        console.print("\n[bold]Simulation complete![/bold]")
+        console.print("=" * 50)
+        console.print(f"[bold]Final Day:[/bold] {days}, [bold]Final Total Bacteria:[/bold] {total}")
+        console.print(f"[bold]Clusters:[/bold] {len(clusters)}, [bold]Average Cluster Size:[/bold] {avg_cluster_size:.2f}")
+        console.print(f"[bold]Growth Rate:[/bold] {growth_rate:.2f}")
+        console.print(f"[bold]Cluster Density:[/bold] {cluster_density:.4f}")
+        console.print("=" * 50)
+    else:
+        print("\nSimulation complete!")
+        print("=" * 50)
+        print(f"Final Day: {days}, Final Total Bacteria: {total}")
+        print(f"Clusters: {len(clusters)}, Average Cluster Size: {avg_cluster_size:.2f}")
+        print(f"Growth Rate: {growth_rate:.2f}")
+        print(f"Cluster Density: {cluster_density:.4f}")
+        print("=" * 50)
+
+    plot_trend(total_bacteria_over_time)
 
 if __name__ == "__main__":
-    day = 1
-    simulate_growth()
-    print("Simulation complete!")
+    # Allow user to specify number of days via command‑line argument
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Bacteria Growth Simulation")
+    parser.add_argument(
+        "-d", "--days",
+        type=int,
+        default=10,
+        help="Number of days to simulate (default 10)",
+    )
+    args = parser.parse_args()
+    simulate_growth(days=args.days)
