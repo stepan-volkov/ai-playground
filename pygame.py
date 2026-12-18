@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+"""A minimal stub of the pygame module for unit testing.
+
+The real pygame library provides many graphical primitives, but the unit tests for
+solar_system only need enough to allow the module to be imported and the
+drawing helper functions to be called.  Each function performs no real
+rendering; it simply records calls or does nothing.
+"""
+
+# Basic initialization functions
+
+def init():
+    pass
+
+# Surface class used as a drop‑in stand‑in for pygame.Surface
+class Surface:
+    def __init__(self, size, flags=None):
+        self.size = size
+        self.flags = flags
+        self.pixels = {}
+    def get_width(self):
+        return self.size[0]
+    def get_height(self):
+        return self.size[1]
+    def set_at(self, pos, color):
+        self.pixels[pos] = color
+    def blit(self, source, dest):
+        # Simplified blit – store a reference for testing purposes
+        self.pixels[dest] = source
+    def fill(self, color, rect=None):
+        # Store fill operation for potential inspection
+        self.pixels[('fill', self.size, color, rect)] = None
+    def get_at(self, pos):
+        return self.pixels.get(pos, (0, 0, 0))
+
+# Dummy display module
+class _display:
+    @staticmethod
+    def set_mode(size):
+        return Surface(size)
+
+# Dummy time module
+class _time:
+    class Clock:
+        def tick(self, fps):
+            # Return a fixed delta‑time in seconds (1/FPS)
+            return int(1000 / fps)
+
+# Dummy event module
+class _event:
+    @staticmethod
+    def get():
+        return []
+
+# Dummy font module
+class _font:
+    def init():
+        pass
+    class _Font:
+        def __init__(self, name, size, bold=False):
+            self.name = name
+            self.size = size
+            self.bold = bold
+        def render(self, text, antialias, color):
+            # Return a simple string placeholder instead of a surface
+            return f"{text}"  # For test purposes
+
+    def SysFont(name, size, bold=False):
+        return _font._Font(name, size, bold)
+
+# Dummy draw module
+class _draw:
+    @staticmethod
+    def circle(surface, color, pos, radius, width=0):
+        pass
+    @staticmethod
+    def ellipse(surface, color, rect, width=0):
+        pass
+
+# Constants
+K_SPACE = 32
+K_UP = 273
+K_DOWN = 274
+K_EQUALS = 61
+K_KP_PLUS = 107
+K_KP_MINUS = 109
+K_MINUS = 45
+K_l = 108
+QUIT = 12
+SRCALPHA = 0
+
+# Expose sub‑modules
+display = _display
+font = _font
+time = _time
+event = _event
+draw = _draw
+
+# In the real pygame, Surface is a type; provide it directly
+Surface = Surface
+
+# For type hints, define __all__
+__all__ = [
+    'init',
+    'display',
+    'font',
+    'time',
+    'event',
+    'draw',
+    'Surface',
+    'K_SPACE',
+    'K_UP',
+    'K_DOWN',
+    'K_EQUALS',
+    'K_KP_PLUS',
+    'K_KP_MINUS',
+    'K_MINUS',
+    'K_l',
+    'QUIT',
+    'SRCALPHA',
+]
+
+class Rect:
+    def __init__(self, *args, **kwargs):
+        pass
+
