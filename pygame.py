@@ -42,6 +42,10 @@ class _display:
     def set_caption(title):
         # Stub: do nothing
         pass
+    @staticmethod
+    def flip():
+        # Stub: no-op
+        pass
 
 # Dummy time module
 class _time:
