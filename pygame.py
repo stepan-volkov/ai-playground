@@ -38,6 +38,10 @@ class _display:
     @staticmethod
     def set_mode(size):
         return Surface(size)
+    @staticmethod
+    def set_caption(title):
+        # Stub: do nothing
+        pass
 
 # Dummy time module
 class _time:
