@@ -30,12 +30,36 @@ def make_handler(simulation):
                 self.send_header('Content-type', 'application/json')
                 self.end_headers()
                 self.wfile.write(json.dumps(self.get_state()).encode('utf-8'))
+            elif self.path.startswith('/solar-system/control'):
+                from urllib.parse import urlparse, parse_qs
+                query = urlparse(self.path).query
+                params = parse_qs(query)
+                if 'speed' in params:
+                    try:
+                        speed_val = float(params['speed'][0])
+                        self.simulation.speed_multiplier = speed_val
+                    except ValueError:
+                        pass
+                if 'zoom' in params:
+                    try:
+                        zoom_val = float(params['zoom'][0])
+                        zoom_val = max(0.2, min(8.0, zoom_val))
+                        self.simulation.camera.zoom = zoom_val
+                    except ValueError:
+                        pass
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.end_headers()
+                self.wfile.write(b'{}')
             else:
                 self.send_response(404)
                 self.end_headers()
 
         def render_html(self):
-            return '''\n<!DOCTYPE html>\n<html>\n<head><title>Solar System Monitor</title>\n<style>\ncanvas { background: #000; display:block; margin:0 auto; }\n</style>\n</head>\n<body>\n<canvas id="scene" width="800" height="600"></canvas>\n<script>\n(function(){\n  const canvas=document.getElementById('scene');\n  const ctx=canvas.getContext('2d');\n  const width=canvas.width; const height=canvas.height;\n  function drawBodies(bodies){\n    ctx.clearRect(0,0,width,height);\n    bodies.forEach(b=>{\n      const x=b.x, y=b.y, r=b.radius;\n      ctx.beginPath();\n      ctx.arc(x, y, r, 0, 2*Math.PI);\n      ctx.fillStyle=b.color || '#fff';\n      ctx.fill();\n    });\n  }\n  function fetchState(){\n    const url='/solar-system/state';\n    if(window.fetch){\n      return fetch(url).then(res=>res.json());\n    } else {\n      return new Promise((resolve,reject)=>{\n        const xhr=new XMLHttpRequest();\n        xhr.open('GET',url,true);\n        xhr.onreadystatechange=function(){\n          if(xhr.readyState===4){\n            if(xhr.status===200){\n              resolve(JSON.parse(xhr.responseText));\n            } else {\n              reject(new Error('HTTP '+xhr.status));\n            }\n          }\n        };\n        xhr.send();\n      });\n    }\n  }\n  function update(){\n    fetchState().then(data=>{\n      drawBodies(data.map(b=>({x:b.x,y:b.y,radius:b.radius})));\n    }).catch(err=>{\n      console.error(err);\n    });\n  }\n  setInterval(update, 500);\n})();\n</script>\n</body>\n</html>\n'''  # end string
+            # HTML page with control buttons for speed and zoom
+            # HTML page with control buttons for speed and zoom
+            return '''\n<!DOCTYPE html>\n<html>\n<head><title>Solar System Monitor</title>\n<style>\ncanvas { background: #000; display:block; margin:0 auto; }\n.controls { text-align:center; margin-top:10px; }\nbutton { margin:5px; }\n</style>\n</head>\n<body>\n<canvas id="scene" width="800" height="600"></canvas>\n<div class="controls">\n  <button id="speedDown">- Speed</button>\n  <button id="speedUp">+ Speed</button>\n  <button id="zoomOut">- Zoom</button>\n  <button id="zoomIn">+ Zoom</button>\n</div>\n<script>\n(function(){\n  const canvas=document.getElementById('scene');\n  const ctx=canvas.getContext('2d');\n  const width=canvas.width; const height=canvas.height;\n  function drawBodies(bodies){\n    ctx.clearRect(0,0,width,height);\n    bodies.forEach(b=>{\n      const x=b.x, y=b.y, r=b.radius;\n      ctx.beginPath();\n      ctx.arc(x, y, r, 0, 2*Math.PI);\n      ctx.fillStyle=b.color || '#fff';\n      ctx.fill();\n    });\n  }\n  function fetchState(){\n    return fetch('/solar-system/state').then(res=>res.json());\n  }\n  function update(){\n    fetchState().then(data=>{\n      drawBodies(data.map(b=>({x:b.x,y:b.y,radius:b.radius})));\n    }).catch(err=>{console.error(err);});\n  }\n  setInterval(update, 500);\n  // Control handlers\n  function setParam(param, value){\n    const url=`/solar-system/control?${param}=${value}`;\n    fetch(url).catch(err=>console.error(err));\n  }\n  document.getElementById('speedDown').addEventListener('click',()=>{setParam('speed',0.5)});\n  document.getElementById('speedUp').addEventListener('click',()=>{setParam('speed',2)});\n  document.getElementById('zoomOut').addEventListener('click',()=>{setParam('zoom',0.5)});\n  document.getElementById('zoomIn').addEventListener('click',()=>{setParam('zoom',2)});\n})();\n</script>\n</body>\n</html>\n'''  # end string
+    
 
         def get_state(self):
             state = []
