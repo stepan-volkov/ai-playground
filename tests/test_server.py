@@ -30,7 +30,7 @@ class TestServer(unittest.TestCase):
 
     def test_state_endpoint(self):
         conn = http.client.HTTPConnection('127.0.0.1', 8000, timeout=5)
-        conn.request('GET', '/sola-system/state')
+        conn.request('GET', '/solar-system/state')
         resp = conn.getresponse()
         self.assertEqual(resp.status, 200)
         data = json.loads(resp.read().decode())
