@@ -14,12 +14,12 @@ def make_handler(simulation):
             super().__init__(request, client_address, server)
 
         def do_GET(self):
-            if self.path in ('/sola-system', '/sola-system/'):
+            if self.path in ('/solar-system', '/solar-system/'):
                 self.send_response(200)
                 self.send_header('Content-type', 'text/html')
                 self.end_headers()
                 self.wfile.write(self.render_html().encode('utf-8'))
-            elif self.path == '/sola-system/state':
+            elif self.path == '/solar-system/state':
                 self.send_response(200)
                 self.send_header('Content-type', 'application/json')
                 self.end_headers()
@@ -33,7 +33,7 @@ def make_handler(simulation):
 
         def get_state(self):
             state = []
-            for body in self.simulation.bodies:
+            for body in self.simulation.bodies + self.simulation.moons:
                 sx, sy = self.simulation.screen_position(body)
                 state.append({
                     'name': body.name,
