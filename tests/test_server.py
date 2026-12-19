@@ -52,10 +52,11 @@ class TestServer(unittest.TestCase):
         # There should be at least the sun
         names = {b['name'] for b in data}
         self.assertIn('Sun', names)
-        # Each body should have x, y, radius
+        # Each body should have x, y, z and radius
         for b in data:
             self.assertIn('x', b)
             self.assertIn('y', b)
+            self.assertIn('z', b)
             self.assertIn('radius', b)
         conn.close()
 

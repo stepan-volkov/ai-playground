@@ -7,6 +7,7 @@ try:
 except ImportError:
     import SocketServer as socketserver
 import json
+import math
 
 # Allow reuse of address to avoid port binding errors in tests
 socketserver.TCPServer.allow_reuse_address = True
@@ -37,39 +38,104 @@ def make_handler(simulation):
                 if 'speed' in params:
                     try:
                         speed_val = float(params['speed'][0])
-                        self.simulation.speed_multiplier = speed_val
+                        self.simulation.set_speed(speed_val)
                     except ValueError:
                         pass
-                if 'zoom' in params:
-                    try:
-                        zoom_val = float(params['zoom'][0])
-                        zoom_val = max(0.2, min(8.0, zoom_val))
-                        self.simulation.camera.zoom = zoom_val
-                    except ValueError:
-                        pass
+                if 'pause' in params:
+                    if params['pause'][0] in ('1', 'true', 'True'):
+                        self.simulation.toggle_pause()
+                if 'reset' in params:
+                    if params['reset'][0] in ('1', 'true', 'True'):
+                        self.simulation.reset()
                 self.send_response(200)
                 self.send_header('Content-type', 'application/json')
                 self.end_headers()
                 self.wfile.write(b'{}')
+            elif self.path.startswith('/solar-system/assets/'):
+                asset_path = self.path[len('/solar-system/assets/'):]  # strip prefix
+                file_path = os.path.join(os.path.dirname(__file__), 'solar-system', 'assets', asset_path)
+                base_dir = os.path.join(os.path.dirname(__file__), 'solar-system', 'assets')
+                if not file_path.startswith(base_dir):
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                if not os.path.isfile(file_path):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                try:
+                    with open(file_path, 'rb') as f:
+                        content = f.read()
+                    ext = os.path.splitext(file_path)[1].lower()
+                    mime = {
+                        '.js': 'application/javascript',
+                        '.png': 'image/png',
+                        '.jpg': 'image/jpeg',
+                        '.jpeg': 'image/jpeg',
+                        '.css': 'text/css',
+                    }.get(ext, 'application/octet-stream')
+                    self.send_response(200)
+                    self.send_header('Content-type', mime)
+                    self.send_header('Content-length', str(len(content)))
+                    self.end_headers()
+                    self.wfile.write(content)
+                except Exception:
+                    self.send_response(500)
+                    self.end_headers()
+                    return
             else:
                 self.send_response(404)
                 self.end_headers()
 
         def render_html(self):
-            # HTML page with control buttons for speed and zoom
-            # HTML page with control buttons for speed and zoom
-            return '''\n<!DOCTYPE html>\n<html>\n<head><title>Solar System Monitor</title>\n<style>\ncanvas { background: #000; display:block; margin:0 auto; }\n.controls { text-align:center; margin-top:10px; }\nbutton { margin:5px; }\n</style>\n</head>\n<body>\n<canvas id="scene" width="800" height="600"></canvas>\n<div class="controls">\n  <button id="speedDown">- Speed</button>\n  <button id="speedUp">+ Speed</button>\n  <button id="zoomOut">- Zoom</button>\n  <button id="zoomIn">+ Zoom</button>\n</div>\n<script>\n(function(){\n  const canvas=document.getElementById('scene');\n  const ctx=canvas.getContext('2d');\n  const width=canvas.width; const height=canvas.height;\n  function drawBodies(bodies){\n    ctx.clearRect(0,0,width,height);\n    bodies.forEach(b=>{\n      const x=b.x, y=b.y, r=b.radius;\n      ctx.beginPath();\n      ctx.arc(x, y, r, 0, 2*Math.PI);\n      ctx.fillStyle=b.color || '#fff';\n      ctx.fill();\n    });\n  }\n  function fetchState(){\n    return fetch('/solar-system/state').then(res=>res.json());\n  }\n  function update(){\n    fetchState().then(data=>{\n      drawBodies(data.map(b=>({x:b.x,y:b.y,radius:b.radius})));\n    }).catch(err=>{console.error(err);});\n  }\n  setInterval(update, 500);\n  // Control handlers\n  function setParam(param, value){\n    const url=`/solar-system/control?${param}=${value}`;\n    fetch(url).catch(err=>console.error(err));\n  }\n  document.getElementById('speedDown').addEventListener('click',()=>{setParam('speed',0.5)});\n  document.getElementById('speedUp').addEventListener('click',()=>{setParam('speed',2)});\n  document.getElementById('zoomOut').addEventListener('click',()=>{setParam('zoom',0.5)});\n  document.getElementById('zoomIn').addEventListener('click',()=>{setParam('zoom',2)});\n})();\n</script>\n</body>\n</html>\n'''  # end string
+            # Return the 3D viewer page.
+            return '''\
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Solar System 3D Viewer</title>
+  <style>
+    body { margin:0; overflow:hidden; }
+    canvas { display:block; }
+  </style>
+</head>
+<body>
+  <canvas id="scene" width="800" height="600"></canvas>
+  <script src="/solar-system/assets/three.min.js"></script>
+  <script src="/solar-system/assets/viewer.js"></script>
+</body>
+</html>
+'''
     
 
         def get_state(self):
             state = []
             for body in self.simulation.bodies + self.simulation.moons:
-                sx, sy = self.simulation.screen_position(body)
+                pos3d = body.position()
+                sx, sy = self.simulation.camera.world_to_screen(pos3d)
+                # Approximate velocity magnitude
+                v_theta = 2 * math.pi / body.orbital_period * self.simulation.speed_multiplier
+                r = math.hypot(pos3d[0], pos3d[1])
+                vx = -r * math.sin(body.angle) * v_theta
+                vy = r * math.cos(body.angle) * v_theta
+                # Rotate velocity by inclination
+                i_rad = math.radians(body.inclination)
+                vy_rot = vy * math.cos(i_rad) - 0 * math.sin(i_rad)
+                vz_rot = vy * math.sin(i_rad) + 0 * math.cos(i_rad)
                 state.append({
                     'name': body.name,
-                    'x': sx,
-                    'y': sy,
-                    'radius': body.radius * self.simulation.camera.zoom
+                    'x': pos3d[0],
+                    'y': pos3d[1],
+                    'z': pos3d[2],
+                    'vx': vx,
+                    'vy': vy_rot,
+                    'vz': vz_rot,
+                    'radius': body.radius * self.simulation.camera.zoom,
+                    'semi_major_axis': body.semi_major_axis,
+                    'eccentricity': body.eccentricity,
+                    'inclination': body.inclination,
+                    'axial_tilt': body.axial_tilt,
+                    'rotation_angle': body.spin_angle,
                 })
             return state
 
