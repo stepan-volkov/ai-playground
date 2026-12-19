@@ -3,15 +3,14 @@ import threading
 import time
 import json
 from solar_system.models import Simulation
-from server import SolarSystemHandler
-from functools import partial
+from server import make_handler
 import socketserver
 
 # Start a simple HTTP server in a separate thread
 
 def start_http_server(sim, host='127.0.0.1', port=8000):
-    handler = partial(SolarSystemHandler, simulation=sim)
-    httpd = socketserver.TCPServer((host, port), handler)
+    handler_class = make_handler(sim)
+    httpd = socketserver.TCPServer((host, port), handler_class)
     server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     server_thread.start()
     return httpd
