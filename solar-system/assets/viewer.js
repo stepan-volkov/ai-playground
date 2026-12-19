@@ -201,9 +201,14 @@ function draw() {
   });
 }
 
+let lastFetchTime = 0;
 function animate() {
   requestAnimationFrame(animate);
-  fetchState();
+  const now = Date.now();
+  if (now - lastFetchTime > 200) {
+    fetchState();
+    lastFetchTime = now;
+  }
   draw();
 }
 
