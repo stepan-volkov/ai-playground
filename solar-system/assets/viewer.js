@@ -1,83 +1,131 @@
-// 2D Canvas renderer for solar system state
+// Viewer with 3D perspective projection and planet textures
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
 
-// Camera parameters for simple pan/zoom
-let offsetX = 0;
-let offsetY = 0;
-let zoom = 1;
+// Camera state
+let yaw = 0; // horizontal angle
+let pitch = 0; // vertical angle
+let distance = 400; // distance from origin
+let panX = 0; // pan offset X
+let panY = 0; // pan offset Y
 
-// Handle mouse events for pan and zoom
+// Mouse interaction state
 let isDragging = false;
+let dragMode = null; // 'rotate' or 'pan'
 let lastX = 0;
 let lastY = 0;
+
+// Load planet textures
+const textureNames = [
+  'Sun', 'Mercury', 'Venus', 'Earth', 'Mars',
+  'Jupiter', 'Saturn', 'Uranus', 'Neptune',
+  'Moon', 'Phobos', 'Deimos', 'Io', 'Europa',
+  'Ganymede', 'Callisto', 'Titan'
+];
+const textures = {};
+const loadPromises = textureNames.map(name => {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.src = '/solar-system/assets/' + name.toLowerCase() + '.png';
+    img.onload = () => { textures[name] = img; resolve(); };
+    img.onerror = () => { textures[name] = null; resolve(); };
+  });
+});
+
+// Prevent context menu on right-click
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
 canvas.addEventListener('mousedown', e => {
-    isDragging = true;
-    lastX = e.clientX;
-    lastY = e.clientY;
+  isDragging = true;
+  lastX = e.clientX;
+  lastY = e.clientY;
+  dragMode = e.button === 0 ? 'rotate' : e.button === 2 ? 'pan' : null;
 });
 canvas.addEventListener('mousemove', e => {
-    if (!isDragging) return;
-    const dx = e.clientX - lastX;
-    const dy = e.clientY - lastY;
-    offsetX += dx;
-    offsetY += dy;
-    lastX = e.clientX;
-    lastY = e.clientY;
+  if (!isDragging) return;
+  const dx = e.clientX - lastX;
+  const dy = e.clientY - lastY;
+  if (dragMode === 'rotate') {
+    yaw += dx * 0.005;
+    pitch += dy * 0.005;
+    const limit = Math.PI / 2 - 0.01;
+    if (pitch > limit) pitch = limit;
+    if (pitch < -limit) pitch = -limit;
+  } else if (dragMode === 'pan') {
+    panX += dx;
+    panY += dy;
+  }
+  lastX = e.clientX;
+  lastY = e.clientY;
 });
-canvas.addEventListener('mouseup', () => { isDragging = false; });
-canvas.addEventListener('mouseout', () => { isDragging = false; });
+canvas.addEventListener('mouseup', () => { isDragging = false; dragMode = null; });
+canvas.addEventListener('mouseout', () => { isDragging = false; dragMode = null; });
 canvas.addEventListener('wheel', e => {
-    e.preventDefault();
-    const delta = Math.sign(e.deltaY) * 0.1;
-    zoom = Math.max(0.1, Math.min(5, zoom - delta));
+  e.preventDefault();
+  const delta = e.deltaY * 0.05;
+  distance += delta;
+  if (distance < 100) distance = 100;
+  if (distance > 2000) distance = 2000;
 });
 
-function drawBodies(bodies) {
-    // Clear canvas
-    ctx.fillStyle = 'black';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    bodies.forEach(body => {
-        // Convert 3D coordinates to 2D screen (simple orthographic projection)
-        const scale = 50 * zoom;
-        const x = canvas.width / 2 + (body.x * scale) + offsetX;
-        const y = canvas.height / 2 + (body.y * scale) + offsetY;
-        const radius = Math.max(2, body.radius * 2 * zoom);
-        // Assign a color based on name (deterministic hash)
-        const color = stringToColor(body.name);
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, 2 * Math.PI);
-        ctx.fill();
-    });
+// 3D to screen projection
+function project(pos, radius) {
+  const [x, y, z] = pos;
+  const cosYaw = Math.cos(yaw), sinYaw = Math.sin(yaw);
+  const cosPitch = Math.cos(pitch), sinPitch = Math.sin(pitch);
+  // Rotate around Y then X
+  let x1 = x * cosYaw + z * sinYaw;
+  let z1 = -x * sinYaw + z * cosYaw;
+  let y1 = y;
+  let y2 = y1 * cosPitch - z1 * sinPitch;
+  let z2 = y1 * sinPitch + z1 * cosPitch;
+  z2 += distance;
+  if (z2 <= 0) return null;
+  const f = canvas.width / 2;
+  const scale = f / z2;
+  const sx = x1 * scale + canvas.width / 2 + panX;
+  const sy = y2 * scale + canvas.height / 2 + panY;
+  const sRadius = radius * scale;
+  return {x: sx, y: sy, radius: sRadius};
 }
 
-function stringToColor(str) {
-    let hash = 0;
-    for (let i = 0; i < str.length; i++) {
-        hash = str.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    let color = '#';
-    for (let i = 0; i < 3; i++) {
-        const value = (hash >> (i * 8)) & 0xFF;
-        color += ('00' + value.toString(16)).slice(-2);
-    }
-    return color;
-}
-
+let bodies = [];
 async function fetchState() {
-    try {
-        const res = await fetch('/solar-system/state');
-        const data = await res.json();
-        drawBodies(data);
-    } catch (e) {
-        // Silently ignore fetch errors to avoid console errors
+  try {
+    const res = await fetch('/solar-system/state');
+    if (!res.ok) throw new Error('HTTP error ' + res.status);
+    bodies = await res.json();
+  } catch (e) {
+    // Silently ignore fetch errors to avoid console errors
+  }
+}
+
+function draw() {
+  ctx.fillStyle = 'black';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  bodies.forEach(body => {
+    const p = project([body.x, body.y, body.z], body.radius);
+    if (!p) return;
+    const img = textures[body.name];
+    if (img) {
+      const size = p.radius * 2;
+      ctx.drawImage(img, p.x - p.radius, p.y - p.radius, size, size);
+    } else {
+      ctx.fillStyle = '#777';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius, 0, 2 * Math.PI);
+      ctx.fill();
     }
+  });
 }
 
 function animate() {
-    requestAnimationFrame(animate);
-    fetchState();
+  requestAnimationFrame(animate);
+  fetchState();
+  draw();
 }
-animate();
+
+Promise.all(loadPromises).then(() => {
+  animate();
+});
+
