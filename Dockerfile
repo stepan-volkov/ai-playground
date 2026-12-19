@@ -11,7 +11,7 @@ COPY . .
 RUN pip install -r requirements.txt
 
 # Expose port 8000
-EXPOSE 8000
+EXPOSE 80
 
 # Run the simulation
 CMD ["python", "main.py"]

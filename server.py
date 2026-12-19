@@ -46,7 +46,7 @@ def make_handler(simulation):
     return SolarSystemHandler
 
 
-def start_server(simulation, host='0.0.0.0', port=8000):
+def start_server(simulation, host='0.0.0.0', port=80):
     handler_class = make_handler(simulation)
     httpd = socketserver.TCPServer((host, port), handler_class)
     httpd.serve_forever()
