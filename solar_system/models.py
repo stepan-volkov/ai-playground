@@ -1,6 +1,5 @@
 import math
 import random
-from typing import List, Optional
 
 # Constants
 SUN_RADIUS = 50
@@ -11,7 +10,7 @@ _random = random.random
 class CelestialBody:
     """Represents a celestial body orbiting the Sun."""
 
-    def __init__(self, name: str, orbital_radius: float, orbital_period: float, radius: float, color: tuple, eccentricity: float = 0.0, has_ring: bool = False, ring_inner: Optional[tuple] = None, ring_outer: Optional[tuple] = None):
+    def __init__(self, name, orbital_radius, orbital_period, radius, color, eccentricity=0.0, has_ring=False, ring_inner=None, ring_outer=None):
         self.name = name
         self.semi_major_axis = orbital_radius
         self.orbital_period = orbital_period
@@ -22,16 +21,16 @@ class CelestialBody:
         self.has_ring = has_ring
         self.ring_inner = ring_inner
         self.ring_outer = ring_outer
-        self.parent: Optional[CelestialBody] = None
-        self.trail: List[tuple] = []
+        self.parent = None
+        self.trail = []
 
-    def update(self, dt: float):
+    def update(self, dt):
         # Advance orbital angle based on orbital period
         if self.orbital_period == 0:
             return
         self.angle += dt / self.orbital_period * 2 * math.pi
 
-    def position(self) -> tuple:
+    def position(self):
         if self.parent is None:
             # Planet or Sun
             theta = self.angle
@@ -54,50 +53,50 @@ class CelestialBody:
             return (parent_pos[0] + x_offset, parent_pos[1] + y_offset)
 
     @property
-    def perihelion(self) -> float:
+    def perihelion(self):
         return self.semi_major_axis * (1 - self.eccentricity)
 
     @property
-    def aphelion(self) -> float:
+    def aphelion(self):
         return self.semi_major_axis * (1 + self.eccentricity)
 
 class Moon(CelestialBody):
     """Represents a moon orbiting a planet."""
 
-    def __init__(self, name: str, orbital_radius: float, orbital_period: float, radius: float, color: tuple, parent: CelestialBody):
-        super().__init__(name, orbital_radius, orbital_period, radius, color)
+    def __init__(self, name, orbital_radius, orbital_period, radius, color, parent):
+        CelestialBody.__init__(self, name, orbital_radius, orbital_period, radius, color)
         self.parent = parent
         self.is_moon = True
 
 class Camera:
     """Handles world-to-screen coordinate transformation and navigation."""
 
-    def __init__(self, width: int = 800, height: int = 600):
+    def __init__(self, width=800, height=600):
         self.width = width
         self.height = height
         self.offset = (0.0, 0.0)  # World coordinates at screen center
         self.zoom = 1.0
-        self.follow_target: Optional[CelestialBody] = None
+        self.follow_target = None
 
-    def world_to_screen(self, world_pos: tuple) -> tuple:
+    def world_to_screen(self, world_pos):
         dx = world_pos[0] - self.offset[0]
         dy = world_pos[1] - self.offset[1]
         sx = self.width // 2 + dx * self.zoom
         sy = self.height // 2 + dy * self.zoom
         return (sx, sy)
 
-    def screen_to_world(self, screen_pos: tuple) -> tuple:
+    def screen_to_world(self, screen_pos):
         dx = screen_pos[0] - self.width // 2
         dy = screen_pos[1] - self.height // 2
         wx = dx / self.zoom + self.offset[0]
         wy = dy / self.zoom + self.offset[1]
         return (wx, wy)
 
-    def pan(self, dx: float, dy: float):
+    def pan(self, dx, dy):
         # dx, dy are screen pixel deltas (right, down)
         self.offset = (self.offset[0] - dx / self.zoom, self.offset[1] - dy / self.zoom)
 
-    def adjust_zoom(self, factor: float, mouse_pos: tuple):
+    def adjust_zoom(self, factor, mouse_pos):
         """Zoom the camera around ``mouse_pos``.
 
         ``factor`` is a multiplier applied to the current zoom level.  The
@@ -132,7 +131,7 @@ class Camera:
         self.zoom = 1.0
         self.follow_target = None
 
-    def set_follow_target(self, target: CelestialBody):
+    def set_follow_target(self, target):
         self.follow_target = target
 
     def clear_follow(self):
@@ -166,7 +165,7 @@ class Simulation:
             ("Uranus", 350.0, 30687.0, 16.0, (150, 200, 255), 0.05),
             ("Neptune", 400.0, 60190.0, 16.0, (0, 0, 255), 0.05),
         ]
-        self.planets: List[CelestialBody] = []
+        self.planets = []
         for name, a, period, radius, color, e in planet_data:
             body = CelestialBody(
                 name=name,
@@ -181,10 +180,10 @@ class Simulation:
         self.planets.sort(key=lambda b: b.semi_major_axis)
 
         # Bodies list used for selection and rendering
-        self.bodies: List[CelestialBody] = [self.sun] + self.planets
+        self.bodies = [self.sun] + self.planets
 
         # Moons
-        self.moons: List[Moon] = []
+        self.moons = []
         # Earth moon
         earth = next(b for b in self.planets if b.name == "Earth")
         self.moons.append(Moon("Moon", 20.0, 27.0, 3.0, (200, 200, 200), earth))
@@ -205,10 +204,10 @@ class Simulation:
         self.camera = Camera()
         self.speed_multiplier = 1.0
         self.paused = False
-        self.selected_body: Optional[CelestialBody] = None
+        self.selected_body = None
 
     # Simulation control methods
-    def update(self, dt: float):
+    def update(self, dt):
         if self.paused:
             return
         if dt < 1.0:
@@ -226,7 +225,7 @@ class Simulation:
     def toggle_pause(self):
         self.paused = not self.paused
 
-    def set_speed(self, multiplier: float):
+    def set_speed(self, multiplier):
         if multiplier < 0.1:
             self.speed_multiplier = 0.1
         elif multiplier > 10.0:
@@ -234,10 +233,10 @@ class Simulation:
         else:
             self.speed_multiplier = multiplier
 
-    def screen_position(self, body: CelestialBody) -> tuple:
+    def screen_position(self, body):
         return self.camera.world_to_screen(body.position())
 
-    def select_body_at(self, screen_pos: tuple) -> Optional[CelestialBody]:
+    def select_body_at(self, screen_pos):
         closest = None
         closest_dist2 = float("inf")
         for body in self.bodies:
@@ -252,7 +251,7 @@ class Simulation:
         self.selected_body = closest
         return closest
 
-    def follow_body(self, body: CelestialBody):
+    def follow_body(self, body):
         self.camera.set_follow_target(body)
 
     def unfollow_body(self):

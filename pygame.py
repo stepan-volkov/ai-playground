@@ -71,7 +71,7 @@ class _font:
             self.bold = bold
         def render(self, text, antialias, color):
             # Return a simple string placeholder instead of a surface
-            return f"{text}"  # For test purposes
+            return "%s" % text  # For test purposes
 
     def SysFont(name, size, bold=False):
         return _font._Font(name, size, bold)
