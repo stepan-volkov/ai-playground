@@ -29,40 +29,7 @@ def make_handler(simulation):
                 self.end_headers()
 
         def render_html(self):
-            return '''
-<!DOCTYPE html>
-<html>
-<head><title>Solar System Monitor</title>
-<style>
-canvas { background: #000; display:block; margin:0 auto; }
-</style>
-</head>
-<body>
-<canvas id="scene" width="800" height="600"></canvas>
-<script>
-const canvas=document.getElementById('scene');
-const ctx=canvas.getContext('2d');
-const width=canvas.width; const height=canvas.height;
-function drawBodies(bodies){
-  ctx.clearRect(0,0,width,height);
-  bodies.forEach(b=>{
-    const x=b.x, y=b.y, r=b.radius;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, 2*Math.PI);
-    ctx.fillStyle=b.color || '#fff';
-    ctx.fill();
-  });
-}
-async function update(){
-  const res=await fetch('/sola-system/state');
-  const data=await res.json();
-  drawBodies(data.map(b=>({x:b.x,y:b.y,r:b.radius})))
-}
-setInterval(update, 500);
-</script>
-</body>
-</html>
-'''
+            return '''\n<!DOCTYPE html>\n<html>\n<head><title>Solar System Monitor</title>\n<style>\ncanvas { background: #000; display:block; margin:0 auto; }\n</style>\n</head>\n<body>\n<canvas id="scene" width="800" height="600"></canvas>\n<script>\nconst canvas=document.getElementById('scene');\nconst ctx=canvas.getContext('2d');\nconst width=canvas.width; const height=canvas.height;\nfunction drawBodies(bodies){\n  ctx.clearRect(0,0,width,height);\n  bodies.forEach(b=>{\n    const x=b.x, y=b.y, r=b.radius;\n    ctx.beginPath();\n    ctx.arc(x, y, r, 0, 2*Math.PI);\n    ctx.fillStyle=b.color || '#fff';\n    ctx.fill();\n  });\n}\nasync function update(){\n  const res=await fetch('/sola-system/state');\n  const data=await res.json();\n  drawBodies(data.map(b=>({x:b.x,y:b.y,r:b.radius})));\n}\nsetInterval(update, 500);\n</script>\n</body>\n</html>\n'''  # end string
 
         def get_state(self):
             state = []
