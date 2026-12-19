@@ -1,3 +1,4 @@
+(function(){
 // Viewer with 3D perspective projection and planet textures
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
@@ -5,7 +6,7 @@ const ctx = canvas.getContext('2d');
 // Camera state
 let yaw = 0; // horizontal angle
 let pitch = 0; // vertical angle
-let distance = 800; // distance from origin
+let distance = 400; // distance from origin
 let panX = 0; // pan offset X
 let panY = 0; // pan offset Y
 
@@ -209,4 +210,5 @@ function animate() {
 Promise.all(loadPromises).then(() => {
   animate();
 });
+})();
 
