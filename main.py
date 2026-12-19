@@ -23,6 +23,7 @@ def main():
 
     clock = pygame.time.Clock()
     sim = Simulation()
+    sim_time_accum = 0.0
 
     # Start HTTP monitoring server in background
     threading.Thread(target=start_server, args=(sim, '0.0.0.0', 8000), daemon=True).start()
@@ -34,6 +35,11 @@ def main():
     running = True
     while running:
         dt = clock.tick(FPS) / 1000.0  # delta time in seconds
+        # Accumulate simulation time to step in discrete 1.0‑second increments
+        sim_time_accum += dt
+        while sim_time_accum >= 1.0:
+            sim.update(1.0)
+            sim_time_accum -= 1.0
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
