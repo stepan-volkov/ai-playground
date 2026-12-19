@@ -25,7 +25,7 @@ def main():
     sim = Simulation()
 
     # Start HTTP monitoring server in background
-    threading.Thread(target=start_server, args=(sim,), daemon=True).start()
+    threading.Thread(target=start_server, args=(sim, '0.0.0.0', 8000), daemon=True).start()
 
     # Input state
     dragging = False
