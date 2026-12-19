@@ -1,3 +1,4 @@
+(function(){
 // Viewer with 3D perspective projection and planet textures
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
@@ -97,12 +98,6 @@ body.appendChild(hintDiv);
 // --- End UI Elements ---
 
 // Load planet textures
-const textureNames = [
-  'Sun', 'Mercury', 'Venus', 'Earth', 'Mars',
-  'Jupiter', 'Saturn', 'Uranus', 'Neptune',
-  'Moon', 'Phobos', 'Deimos', 'Io', 'Europa',
-  'Ganymede', 'Callisto', 'Titan'
-];
 const textureNames = [
   'Sun', 'Mercury', 'Venus', 'Earth', 'Mars',
   'Jupiter', 'Saturn', 'Uranus', 'Neptune',
@@ -215,4 +210,5 @@ function animate() {
 Promise.all(loadPromises).then(() => {
   animate();
 });
+})();
 
