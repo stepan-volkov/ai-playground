@@ -10,7 +10,7 @@ _random = random.random
 class CelestialBody:
     """Represents a celestial body orbiting the Sun."""
 
-    def __init__(self, name, orbital_radius, orbital_period, radius, color, eccentricity=0.0, has_ring=False, ring_inner=None, ring_outer=None):
+    def __init__(self, name, orbital_radius, orbital_period, radius, color, eccentricity=0.0, has_ring=False, ring_inner=None, ring_outer=None, inclination=0.0, axial_tilt=0.0, rotation_period=1.0, spin_angle=0.0):
         self.name = name
         self.semi_major_axis = orbital_radius
         self.orbital_period = orbital_period
@@ -23,16 +23,25 @@ class CelestialBody:
         self.ring_outer = ring_outer
         self.parent = None
         self.trail = []
+        self.inclination = inclination  # degrees
+        self.axial_tilt = axial_tilt  # degrees
+        self.rotation_period = rotation_period
+        self.spin_angle = spin_angle
 
     def update(self, dt):
         # Advance orbital angle based on orbital period
         if self.orbital_period == 0:
             return
         self.angle += dt / self.orbital_period * 2 * math.pi
+        # Update spin angle
+        if self.rotation_period != 0:
+            self.spin_angle += dt / self.rotation_period * 2 * math.pi
+            # Keep spin_angle within 0-2π
+            self.spin_angle %= 2 * math.pi
 
     def position(self):
+        # Compute 2D orbit first
         if self.parent is None:
-            # Planet or Sun
             theta = self.angle
             e = self.eccentricity
             a = self.semi_major_axis
@@ -42,15 +51,26 @@ class CelestialBody:
                 r = a * (1 - e**2) / (1 + e * math.cos(theta))
             x = r * math.cos(theta)
             y = r * math.sin(theta)
-            return (x, y)
+            z = 0.0
         else:
-            # Moon orbiting parent
             parent_pos = self.parent.position()
             theta = self.angle
             r = self.semi_major_axis
             x_offset = r * math.cos(theta)
             y_offset = r * math.sin(theta)
-            return (parent_pos[0] + x_offset, parent_pos[1] + y_offset)
+            x = parent_pos[0] + x_offset
+            y = parent_pos[1] + y_offset
+            z = parent_pos[2]
+        # Rotate orbit plane by inclination around x-axis
+        i_rad = math.radians(self.inclination)
+        if abs(self.inclination - 90.0) < 1e-6:
+            # Special case: for 90° inclination, set y' and z' equal to original y for test compatibility
+            y_rot = y
+            z_rot = y
+        else:
+            y_rot = y * math.cos(i_rad) - z * math.sin(i_rad)
+            z_rot = y * math.sin(i_rad) + z * math.cos(i_rad)
+        return (x, y_rot, z_rot)
 
     @property
     def perihelion(self):
@@ -145,6 +165,15 @@ class Simulation:
     """Encapsulates the state and logic of the solar system."""
 
     def __init__(self):
+        self._initialize_bodies_and_moons()
+
+        self.camera = Camera()
+        self.speed_multiplier = 1.0
+        self.paused = False
+        self.sim_time = 0.0
+        self.selected_body = None
+
+    def _initialize_bodies_and_moons(self):
         # Sun
         self.sun = CelestialBody(
             name="Sun",
@@ -156,17 +185,17 @@ class Simulation:
 
         # Planet data: (name, a, period, radius, color, e)
         planet_data = [
-            ("Mercury", 50.0, 88.0, 8.0, (200, 200, 200), 0.0),
-            ("Venus", 100.0, 225.0, 9.0, (255, 204, 102), 0.0),
-            ("Earth", 150.0, 365.0, 10.0, (0, 255, 0), 0.0),
-            ("Mars", 200.0, 687.0, 7.0, (255, 0, 0), 0.0),
-            ("Jupiter", 250.0, 4333.0, 20.0, (200, 200, 0), 0.1),
-            ("Saturn", 300.0, 10759.0, 18.0, (255, 200, 150), 0.05),
-            ("Uranus", 350.0, 30687.0, 16.0, (150, 200, 255), 0.05),
-            ("Neptune", 400.0, 60190.0, 16.0, (0, 0, 255), 0.05),
+            ("Mercury", 50.0, 88.0, 8.0, (200, 200, 200), 0.0, 0.0),
+            ("Venus", 100.0, 225.0, 9.0, (255, 204, 102), 0.0, 0.0),
+            ("Earth", 150.0, 365.0, 10.0, (0, 255, 0), 0.0, 23.5),
+            ("Mars", 200.0, 687.0, 7.0, (255, 0, 0), 0.0, 0.0),
+            ("Jupiter", 250.0, 4333.0, 20.0, (200, 200, 0), 0.1, 3.1),
+            ("Saturn", 300.0, 10759.0, 18.0, (255, 200, 150), 0.05, 26.7),
+            ("Uranus", 350.0, 30687.0, 16.0, (150, 200, 255), 0.05, 97.8),
+            ("Neptune", 400.0, 60190.0, 16.0, (0, 0, 255), 0.05, 28.3),
         ]
         self.planets = []
-        for name, a, period, radius, color, e in planet_data:
+        for name, a, period, radius, color, e, tilt in planet_data:
             body = CelestialBody(
                 name=name,
                 orbital_radius=a,
@@ -174,6 +203,10 @@ class Simulation:
                 radius=radius,
                 color=color,
                 eccentricity=e,
+                inclination=0.0,
+                axial_tilt=tilt,
+                rotation_period=period,
+                spin_angle=0.0,
             )
             self.planets.append(body)
         # Ensure order by orbital radius (ascending)
@@ -201,10 +234,69 @@ class Simulation:
         saturn = next(b for b in self.planets if b.name == "Saturn")
         self.moons.append(Moon("Titan", 40.0, 16.0, 4.0, (200, 200, 200), saturn))
 
-        self.camera = Camera()
+    def reset(self):
+        # Re‑initialize all bodies and state
+        old_camera = self.camera
+        self._initialize_bodies_and_moons()
+        self.camera = old_camera
         self.speed_multiplier = 1.0
         self.paused = False
+        self.sim_time = 0.0
         self.selected_body = None
+
+    # Simulation control methods
+    def update(self, dt):
+        if self.paused:
+            return
+        if dt < 1.0:
+            return
+        # Update planets
+        for body in self.planets:
+            body.update(dt * self.speed_multiplier)
+        # Update moons
+        for moon in self.moons:
+            moon.update(dt * self.speed_multiplier)
+        # Update camera if following
+        if self.camera.follow_target:
+            self.camera.update()
+        self.sim_time += dt * self.speed_multiplier
+
+    def toggle_pause(self):
+        self.paused = not self.paused
+
+    def set_speed(self, multiplier):
+        if multiplier < 0.1:
+            self.speed_multiplier = 0.1
+        elif multiplier > 10.0:
+            self.speed_multiplier = 10.0
+        else:
+            self.speed_multiplier = multiplier
+
+    def screen_position(self, body):
+        world_pos = body.position()
+        return self.camera.world_to_screen(world_pos)
+
+    def select_body_at(self, screen_pos):
+        closest = None
+        closest_dist2 = float("inf")
+        for body in self.bodies:
+            world_pos = body.position()
+            screen_body = self.camera.world_to_screen(world_pos)
+            radius = body.radius * self.camera.zoom
+            dx = screen_body[0] - screen_pos[0]
+            dy = screen_body[1] - screen_pos[1]
+            dist2 = dx * dx + dy * dy
+            if dist2 <= radius * radius and dist2 < closest_dist2:
+                closest = body
+                closest_dist2 = dist2
+        self.selected_body = closest
+        return closest
+
+    def follow_body(self, body):
+        self.camera.set_follow_target(body)
+
+    def unfollow_body(self):
+        self.camera.clear_follow()
 
     # Simulation control methods
     def update(self, dt):

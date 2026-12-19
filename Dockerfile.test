@@ -1,0 +1,38 @@
+# Dockerfile for testing the Solar System simulation
+# This Dockerfile builds an Ubuntu container, installs dependencies, runs unit tests and end‑to‑end
+# Playwright tests with headless Chromium.
+
+FROM python:3.12-slim
+
+# Install basic utilities
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        wget \
+        gnupg2 \
+        libnss3 \
+        libatk1.0-0 \
+        libatk-bridge2.0-0 \
+        libgtk-3-0 \
+        libx11-6 \
+        libxss1 \
+        libgbm1 \
+        libasound2 \
+        libxkbcommon0 \
+        && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m pip install --upgrade pip
+
+# Copy repository files
+COPY . /app
+WORKDIR /app
+
+# Set up virtual environment
+RUN python3 -m venv venv
+
+# Install Python dependencies
+RUN . venv/bin/activate && pip install -r requirements.txt
+# Install Playwright and browsers
+RUN . venv/bin/activate && pip install playwright
+RUN . venv/bin/activate && playwright install --with-deps chromium
+
+# Run unit tests and E2E verification
+CMD ["bash", "-c", ". venv/bin/activate && python -m unittest discover -s tests && python tests/e2e_verify.py"]
