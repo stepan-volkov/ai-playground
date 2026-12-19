@@ -101,7 +101,7 @@ def make_handler(simulation):
 </head>
 <body>
   <canvas id="scene" width="800" height="600"></canvas>
-  <script src="/solar-system/assets/three.min.js"></script>
+  
   <script src="/solar-system/assets/viewer.js"></script>
 </body>
 </html>

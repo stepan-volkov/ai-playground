@@ -18,7 +18,7 @@ PNG_1x1_WHITE = base64.b64decode(
 )
 
 # List of celestial bodies to create textures for
-BODIES = ["Sun", "Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Moon"]
+BODIES = ["Sun", "Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Moon", "Phobos", "Deimos", "Io", "Europa", "Ganymede", "Callisto", "Titan"]
 
 for name in BODIES:
     img_path = ASSETS_DIR / f"{name.lower()}.png"
