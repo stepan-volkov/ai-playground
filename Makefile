@@ -13,3 +13,14 @@ run: solar-simulation
 solar-simulation: main.py
 	venv/bin/python main.py
 
+# Docker build and run
+
+docker-build:
+	@echo Building Docker image...
+	docker build -t solar-system-simulator .
+
+
+docker-run:
+	@echo Running Docker container...
+	docker run --rm -p 8000:8000 solar-system-simulator
+
