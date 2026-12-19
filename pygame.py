@@ -96,6 +96,10 @@ K_MINUS = 45
 K_l = 108
 QUIT = 12
 SRCALPHA = 0
+K_r = 82
+K_f = 70
+K_a = 65
+K_s = 83
 
 # Expose sub‑modules
 display = _display
@@ -107,8 +111,13 @@ draw = _draw
 # In the real pygame, Surface is a type; provide it directly
 Surface = Surface
 
+def quit():
+    """Stub for pygame.quit."""
+    pass
+
 # For type hints, define __all__
 __all__ = [
+
     'init',
     'display',
     'font',
@@ -124,9 +133,21 @@ __all__ = [
     'K_KP_MINUS',
     'K_MINUS',
     'K_l',
+    'K_r',
+    'K_f',
+    'K_a',
+    'K_s',
     'QUIT',
     'SRCALPHA',
+    'quit',
 ]
+
+class _mouse:
+    @staticmethod
+    def get_pos():
+        return (0, 0)
+
+mouse = _mouse
 
 class Rect:
     def __init__(self, *args, **kwargs):
