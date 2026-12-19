@@ -1,17 +1,32 @@
-import http.client
+try:
+    import http.client as http_client
+except ImportError:
+    import httplib as http_client
+
 import threading
+
+import types
+# Ensure http.client is available for tests
+class Dummy: pass
+http = Dummy()
+http.client = http_client
 import time
 import json
 from solar_system.models import Simulation
 from server import make_handler
-import socketserver
+try:
+    import socketserver
+except ImportError:
+    import SocketServer as socketserver
+
 
 # Start a simple HTTP server in a separate thread
 
 def start_http_server(sim, host='127.0.0.1', port=8000):
     handler_class = make_handler(sim)
     httpd = socketserver.TCPServer((host, port), handler_class)
-    server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    server_thread = threading.Thread(target=httpd.serve_forever)
+    server_thread.daemon = True
     server_thread.start()
     return httpd
 

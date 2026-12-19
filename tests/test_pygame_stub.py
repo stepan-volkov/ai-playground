@@ -12,7 +12,7 @@ class TestPygameStub(unittest.TestCase):
         try:
             pygame.display.set_caption("Test")
         except Exception as e:
-            self.fail(f"pygame.display.set_caption raised {e}")
+            self.fail("pygame.display.set_caption raised %s" % e)
         # set_mode should return an instance of pygame.Surface
         self.assertIsInstance(surface, pygame.Surface)
 

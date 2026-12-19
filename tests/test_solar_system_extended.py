@@ -65,7 +65,7 @@ class TestRenderingHelpers(unittest.TestCase):
         try:
             draw_orbital_trail(self.surface, body)
         except Exception as e:
-            self.fail(f"draw_orbital_trail raised an exception: {e}")
+            self.fail("draw_orbital_trail raised an exception: %s" % e)
 
     def test_draw_body_without_ring(self):
         body = CelestialBody(
@@ -78,7 +78,7 @@ class TestRenderingHelpers(unittest.TestCase):
         try:
             draw_body(self.surface, body, (CENTER[0], CENTER[1]))
         except Exception as e:
-            self.fail(f"draw_body raised an exception: {e}")
+            self.fail("draw_body raised an exception: %s" % e)
 
     def test_draw_body_with_ring(self):
         body = CelestialBody(
@@ -94,7 +94,7 @@ class TestRenderingHelpers(unittest.TestCase):
         try:
             draw_body(self.surface, body, (CENTER[0], CENTER[1]))
         except Exception as e:
-            self.fail(f"draw_body (ring) raised an exception: {e}")
+            self.fail("draw_body (ring) raised an exception: %s" % e)
 
     def test_draw_selection(self):
         body = CelestialBody(
@@ -107,7 +107,7 @@ class TestRenderingHelpers(unittest.TestCase):
         try:
             draw_selection(self.surface, body, (CENTER[0], CENTER[1]))
         except Exception as e:
-            self.fail(f"draw_selection raised an exception: {e}")
+            self.fail("draw_selection raised an exception: %s" % e)
 
 class TestSimulationState(unittest.TestCase):
     def setUp(self):

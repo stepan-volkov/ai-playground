@@ -11,7 +11,7 @@ class TestPygameStubFlip(unittest.TestCase):
         try:
             pygame.display.flip()
         except Exception as e:
-            self.fail(f"pygame.display.flip raised {e}")
+            self.fail("pygame.display.flip raised %s" % e)
 
 if __name__ == "__main__":
     unittest.main()
