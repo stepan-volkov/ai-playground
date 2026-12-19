@@ -16,6 +16,93 @@ let lastX = 0;
 let lastY = 0;
 
 // Load planet textures
+
+// --- UI Elements ---
+const body = document.body;
+body.style.position = 'relative';
+
+// UI container for controls
+const uiContainer = document.createElement('div');
+uiContainer.style.position = 'absolute';
+uiContainer.style.top = '10px';
+uiContainer.style.left = '10px';
+uiContainer.style.background = 'rgba(0,0,0,0.5)';
+uiContainer.style.color = 'white';
+uiContainer.style.padding = '5px 10px';
+uiContainer.style.fontFamily = 'sans-serif';
+uiContainer.style.zIndex = '10';
+body.appendChild(uiContainer);
+
+// Play/Pause button
+let isPaused = false;
+const playPauseBtn = document.createElement('button');
+playPauseBtn.textContent = 'Pause';
+playPauseBtn.style.marginRight = '5px';
+playPauseBtn.onclick = () => {
+  fetch('/solar-system/control?pause=1')
+    .then(() => {
+      isPaused = !isPaused;
+      playPauseBtn.textContent = isPaused ? 'Play' : 'Pause';
+    });
+};
+uiContainer.appendChild(playPauseBtn);
+
+// Speed slider
+const speedInput = document.createElement('input');
+speedInput.type = 'range';
+speedInput.min = '0.1';
+speedInput.max = '10';
+speedInput.step = '0.1';
+speedInput.value = '1';
+speedInput.style.marginRight = '5px';
+speedInput.oninput = () => {
+  fetch(`/solar-system/control?speed=${speedInput.value}`)
+    .then(() => {
+      // Update button text to indicate current speed
+      playPauseBtn.title = `Speed: ${speedInput.value}x`;
+    });
+};
+uiContainer.appendChild(speedInput);
+
+// Reset button
+const resetBtn = document.createElement('button');
+resetBtn.textContent = 'Reset View';
+resetBtn.onclick = () => {
+  fetch('/solar-system/control?reset=1')
+    .then(() => {
+      // Reset camera state
+      yaw = 0; pitch = 0; distance = 400; panX = 0; panY = 0;
+    });
+};
+uiContainer.appendChild(resetBtn);
+
+// Camera control hints
+const hintDiv = document.createElement('div');
+hintDiv.style.position = 'absolute';
+hintDiv.style.bottom = '10px';
+hintDiv.style.left = '10px';
+hintDiv.style.background = 'rgba(0,0,0,0.5)';
+hintDiv.style.color = 'white';
+hintDiv.style.padding = '5px 10px';
+hintDiv.style.fontFamily = 'sans-serif';
+hintDiv.style.zIndex = '10';
+hintDiv.innerHTML = `
+  <b>Camera Controls</b><br>
+  Left drag: rotate<br>
+  Right drag: pan<br>
+  Scroll: zoom
+`;
+body.appendChild(hintDiv);
+
+// --- End UI Elements ---
+
+// Load planet textures
+const textureNames = [
+  'Sun', 'Mercury', 'Venus', 'Earth', 'Mars',
+  'Jupiter', 'Saturn', 'Uranus', 'Neptune',
+  'Moon', 'Phobos', 'Deimos', 'Io', 'Europa',
+  'Ganymede', 'Callisto', 'Titan'
+];
 const textureNames = [
   'Sun', 'Mercury', 'Venus', 'Earth', 'Mars',
   'Jupiter', 'Saturn', 'Uranus', 'Neptune',
