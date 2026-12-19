@@ -97,14 +97,14 @@ body.appendChild(hintDiv);
 
 // --- End UI Elements ---
 
-// Load planet textures
+// Load planet textures from local assets
+const textures = {};
 const textureNames = [
   'Sun', 'Mercury', 'Venus', 'Earth', 'Mars',
   'Jupiter', 'Saturn', 'Uranus', 'Neptune',
   'Moon', 'Phobos', 'Deimos', 'Io', 'Europa',
   'Ganymede', 'Callisto', 'Titan'
 ];
-const textures = {};
 const loadPromises = textureNames.map(name => {
   return new Promise(resolve => {
     const img = new Image();
