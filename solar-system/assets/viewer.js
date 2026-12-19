@@ -5,7 +5,7 @@ const ctx = canvas.getContext('2d');
 // Camera state
 let yaw = 0; // horizontal angle
 let pitch = 0; // vertical angle
-let distance = 400; // distance from origin
+let distance = 800; // distance from origin
 let panX = 0; // pan offset X
 let panY = 0; // pan offset Y
 
@@ -97,12 +97,6 @@ body.appendChild(hintDiv);
 // --- End UI Elements ---
 
 // Load planet textures
-const textureNames = [
-  'Sun', 'Mercury', 'Venus', 'Earth', 'Mars',
-  'Jupiter', 'Saturn', 'Uranus', 'Neptune',
-  'Moon', 'Phobos', 'Deimos', 'Io', 'Europa',
-  'Ganymede', 'Callisto', 'Titan'
-];
 const textureNames = [
   'Sun', 'Mercury', 'Venus', 'Earth', 'Mars',
   'Jupiter', 'Saturn', 'Uranus', 'Neptune',
