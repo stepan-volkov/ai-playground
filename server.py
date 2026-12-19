@@ -1,31 +1,35 @@
 import http.server
 import socketserver
-import threading
 import json
-import functools
 
-class SolarSystemHandler(http.server.BaseHTTPRequestHandler):
-    def __init__(self, simulation, *args, **kwargs):
-        self.simulation = simulation
-        super().__init__(*args, **kwargs)
+# Allow reuse of address to avoid port binding errors in tests
+socketserver.TCPServer.allow_reuse_address = True
 
-    def do_GET(self):
-        if self.path in ('/sola-system', '/sola-system/'):
-            self.send_response(200)
-            self.send_header('Content-type', 'text/html')
-            self.end_headers()
-            self.wfile.write(self.render_html().encode('utf-8'))
-        elif self.path == '/sola-system/state':
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-            self.wfile.write(json.dumps(self.get_state()).encode('utf-8'))
-        else:
-            self.send_response(404)
-            self.end_headers()
+# Factory to create a handler that holds a reference to the simulation
 
-    def render_html(self):
-        return '''
+def make_handler(simulation):
+    class SolarSystemHandler(http.server.BaseHTTPRequestHandler):
+        def __init__(self, request, client_address, server):
+            self.simulation = simulation
+            super().__init__(request, client_address, server)
+
+        def do_GET(self):
+            if self.path in ('/sola-system', '/sola-system/'):
+                self.send_response(200)
+                self.send_header('Content-type', 'text/html')
+                self.end_headers()
+                self.wfile.write(self.render_html().encode('utf-8'))
+            elif self.path == '/sola-system/state':
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(self.get_state()).encode('utf-8'))
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def render_html(self):
+            return '''
 <!DOCTYPE html>
 <html>
 <head><title>Solar System Monitor</title>
@@ -60,20 +64,22 @@ setInterval(update, 500);
 </html>
 '''
 
-    def get_state(self):
-        state = []
-        for body in self.simulation.bodies:
-            sx, sy = self.simulation.screen_position(body)
-            state.append({
-                'name': body.name,
-                'x': sx,
-                'y': sy,
-                'radius': body.radius * self.simulation.camera.zoom
-            })
-        return state
+        def get_state(self):
+            state = []
+            for body in self.simulation.bodies:
+                sx, sy = self.simulation.screen_position(body)
+                state.append({
+                    'name': body.name,
+                    'x': sx,
+                    'y': sy,
+                    'radius': body.radius * self.simulation.camera.zoom
+                })
+            return state
+
+    return SolarSystemHandler
 
 
 def start_server(simulation, host='0.0.0.0', port=8000):
-    handler = functools.partial(SolarSystemHandler, simulation=simulation)
-    with socketserver.TCPServer((host, port), handler) as httpd:
-        httpd.serve_forever()
+    handler_class = make_handler(simulation)
+    httpd = socketserver.TCPServer((host, port), handler_class)
+    httpd.serve_forever()
