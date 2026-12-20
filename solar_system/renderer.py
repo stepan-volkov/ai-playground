@@ -74,6 +74,16 @@ def draw_orbit(surface, body, camera):
     for i in range(len(points) - 1):
         pygame.draw.line(surface, TRAIL_COLOR, points[i], points[i + 1], 1)
 
+# Preserve legacy function name for tests
+
+def draw_orbital_trail(surface, body):
+    if not hasattr(body, "trail") or len(body.trail) < 2:
+        return
+    points = [(CENTER[0] + x, CENTER[1] + y) for (x, y) in body.trail]
+    for i in range(len(points) - 1):
+        pygame.draw.line(surface, TRAIL_COLOR, points[i], points[i + 1], 1)
+
+
 
 def draw_body(surface, body, screen_pos):
     # Simple stub: set a pixel to represent the body
