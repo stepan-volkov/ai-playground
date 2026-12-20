@@ -125,10 +125,11 @@ def main():
         _draw_glowing_sun(screen)
 
         # Draw orbits
+        # Draw circular orbits
         for body in sim.bodies[1:]:  # skip Sun
-            draw_orbital_trail(screen, body)
+            draw_orbit(screen, body, sim.camera)
         for moon in sim.moons:
-            draw_orbital_trail(screen, moon)
+            draw_orbit(screen, moon, sim.camera)
         # Draw bodies, respecting occlusion
         for body in sim.bodies:
             if is_in_front(body, sim.camera):
