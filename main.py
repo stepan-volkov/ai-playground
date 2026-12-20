@@ -24,7 +24,7 @@ def draw_orbit(surface, body, camera):
     else:
         center_world = (0.0, 0.0)
     center_screen = camera.world_to_screen(center_world)
-    radius = int(body.orbital_radius)
+    radius = int(body.semi_major_axis)
     pygame.draw.circle(surface, (80, 80, 80), center_screen, radius, 1)
 
 # Helper to determine if a body is in front of the Sun from the camera's view
