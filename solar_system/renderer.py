@@ -54,13 +54,11 @@ def draw_starfield(surface):
 
 
 def draw_orbital_trail(surface, body):
-    if not hasattr(body, "trail") or not body.trail:
+    if not hasattr(body, "trail") or len(body.trail) < 2:
         return
-    # Convert trail positions to screen coordinates
     points = [(CENTER[0] + x, CENTER[1] + y) for (x, y) in body.trail]
-    if len(points) < 2:
-        return
-    pygame.draw.lines(surface, TRAIL_COLOR, False, points, 1)
+    for i in range(len(points) - 1):
+        pygame.draw.line(surface, TRAIL_COLOR, points[i], points[i + 1], 1)
 
 
 def draw_body(surface, body, screen_pos):
