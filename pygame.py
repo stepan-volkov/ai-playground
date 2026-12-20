@@ -79,6 +79,9 @@ class _font:
 # Dummy draw module
 class _draw:
     @staticmethod
+    def line(surface, color, start_pos, end_pos, width=1):
+        pass
+    @staticmethod
     def circle(surface, color, pos, radius, width=0):
         pass
     @staticmethod
