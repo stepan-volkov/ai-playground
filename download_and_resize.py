@@ -28,76 +28,76 @@ ASSETS_DIR = Path(__file__).resolve().parent / "solar-system" / "assets"
 ASSETS_DIR.mkdir(parents=True, exist_ok=True)
 
 # 2.  Map of body → (URL, description)
+# 2.  Map of body → (URL, description)
 URLS = {
     # Planets
-    "Sun": (
-        "https://images-assets.nasa.gov/image/PIA02025/PIA02025~orig.jpg",
-        "NASA: Solar‑Corona image",
-    ),
-    "Mercury": (
-        "https://images-assets.nasa.gov/image/PIA00333/PIA00333~orig.jpg",
-        "NASA: Mercury surface",
-    ),
-    "Venus": (
-        "https://images-assets.nasa.gov/image/PIA00258/PIA00258~orig.jpg",
-        "NASA: Venus atmosphere",
-    ),
-    "Earth": (
-        "https://images-assets.nasa.gov/image/PIA04061/PIA04061~orig.jpg",
-        "NASA: Blue Marble 3‑D",
-    ),
-    "Mars": (
-        "https://images-assets.nasa.gov/image/PIA00479/PIA00479~orig.jpg",
-        "NASA: Mars surface",
-    ),
-    "Jupiter": (
-        "https://images-assets.nasa.gov/image/PIA01061/PIA01061~orig.jpg",
-        "NASA: Jupiter cloud bands",
-    ),
-    "Saturn": (
-        "https://images-assets.nasa.gov/image/PIA02358/PIA02358~orig.jpg",
-        "NASA: Saturn rings",
-    ),
-    "Uranus": (
-        "https://images-assets.nasa.gov/image/PIA03658/PIA03658~orig.jpg",
-        "NASA: Uranus",
-    ),
-    "Neptune": (
-        "https://images-assets.nasa.gov/image/PIA04723/PIA04723~orig.jpg",
-        "NASA: Neptune",
-    ),
-    # Major moons
-    "Moon": (
-        "https://images-assets.nasa.gov/image/PIA00144/PIA00144~orig.jpg",
-        "NASA: The Moon",
-    ),
-    "Phobos": (
-        "https://images-assets.nasa.gov/image/PIA00212/PIA00212~orig.jpg",
-        "NASA: Phobos",
-    ),
-    "Deimos": (
-        "https://images-assets.nasa.gov/image/PIA00213/PIA00213~orig.jpg",
-        "NASA: Deimos",
-    ),
     "Io": (
-        "https://images-assets.nasa.gov/image/PIA00810/PIA00810~orig.jpg",
-        "NASA: Io volcanic surface",
-    ),
-    "Europa": (
-        "https://images-assets.nasa.gov/image/PIA01458/PIA01458~orig.jpg",
-        "NASA: Europa ice surface",
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/07/Io_highest_resolution_natural_color.png/960px-Io_highest_resolution_natural_color.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Io",
     ),
     "Ganymede": (
-        "https://images-assets.nasa.gov/image/PIA00625/PIA00625~orig.jpg",
-        "NASA: Ganymede",
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/21/Ganymede_-_Perijove_34_Composite.png/960px-Ganymede_-_Perijove_34_Composite.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Ganymede",
     ),
     "Callisto": (
-        "https://images-assets.nasa.gov/image/PIA00806/PIA00806~orig.jpg",
-        "NASA: Callisto",
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c6/Callisto_VGR2_C2060635_OGB.png/960px-Callisto_VGR2_C2060635_OGB.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Callisto",
+    ),
+    "Deimos": (
+        "https://upload.wikimedia.org/wikipedia/commons/8/86/NASA-Deimos-MarsMoon-20090221.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail_unscaled",
+        "Wikipedia image of Deimos",
+    ),
+    "Earth": (
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2d/Meteosat-12-fci-march-equinox-2025-noon.jpg/960px-Meteosat-12-fci-march-equinox-2025-noon.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Earth",
+    ),
+    "Europa": (
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b3/Europa_-_Perijove_45_%28cropped%29.png/960px-Europa_-_Perijove_45_%28cropped%29.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Europa",
+    ),
+    "Jupiter": (
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Jupiter_OPAL_2024.png/960px-Jupiter_OPAL_2024.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Jupiter",
+    ),
+    "Mars": (
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0c/Mars_-_August_30_2021_-_Flickr_-_Kevin_M._Gill.png/960px-Mars_-_August_30_2021_-_Flickr_-_Kevin_M._Gill.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Mars",
+    ),
+    "Mercury": (
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/4a/Mercury_in_true_color.jpg/960px-Mercury_in_true_color.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Mercury",
+    ),
+    "Moon": (
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e1/FullMoon2010.jpg/960px-FullMoon2010.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Moon",
+    ),
+    "Neptune": (
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b9/Neptune_Voyager2_color_calibrated.png/960px-Neptune_Voyager2_color_calibrated.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Neptune",
+    ),
+    "Phobos": (
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5c/Phobos_colour_2008.jpg/960px-Phobos_colour_2008.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Phobos",
+    ),
+    "Saturn": (
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/43/Saturn_global_view_from_Cassini%2C_rings_open_Better_Colour.png/960px-Saturn_global_view_from_Cassini%2C_rings_open_Better_Colour.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Saturn",
+    ),
+    "Sun": (
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/83/The_Sun_in_white_light.jpg/500px-The_Sun_in_white_light.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail",
+        "Wikipedia image of Sun",
     ),
     "Titan": (
-        "https://images-assets.nasa.gov/image/PIA01790/PIA01790~orig.jpg",
-        "NASA: Titan atmosphere",
+        "https://upload.wikimedia.org/wikipedia/commons/f/fe/Titan_in_true_color_by_Kevin_M._Gill.jpg?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail_unscaled",
+        "Wikipedia image of Titan",
+    ),
+    "Uranus": (
+        "https://upload.wikimedia.org/wikipedia/commons/6/69/Uranus_Voyager2_color_calibrated.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail_unscaled",
+        "Wikipedia image of Uranus",
+    ),
+    "Venus": (
+        "https://upload.wikimedia.org/wikipedia/commons/5/5c/Venus_Mariner_10_true_color.png?utm_source=en.wikipedia.org&utm_campaign=parser&utm_content=thumbnail_unscaled",
+        "Wikipedia image of Venus",
     ),
 }
 
@@ -109,7 +109,8 @@ def download(url: str, dest: Path, description: str) -> bool:
     """
     try:
         ctx = ssl._create_unverified_context()
-        with urllib.request.urlopen(url, context=ctx, timeout=15) as resp, open(dest, "wb") as f:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, context=ctx, timeout=15) as resp, open(dest, "wb") as f:
             f.write(resp.read())
         print(f"[OK] {description} → {dest.name}")
         return True
