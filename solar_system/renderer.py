@@ -54,24 +54,13 @@ def draw_starfield(surface):
 
 
 def draw_orbital_trail(surface, body):
-    # No-op for tests
-    pass
-    """Draw a fading trail for a celestial body.
-    The trail is stored in body.trail as a list of past world positions.
-    For simplicity, this implementation does not depend on a camera or parent.
-    """
     if not hasattr(body, "trail") or not body.trail:
         return
-    # Just draw small circles at each trail point in world space converted to screen coordinates
-    for idx, (x, y) in enumerate(body.trail):
-        # Convert world to screen assuming camera at origin and zoom 1 for stub
-        sx = CENTER[0] + x
-        sy = CENTER[1] + y
-        alpha = int(255 * (idx + 1) / len(body.trail))
-        color = (TRAIL_COLOR[0], TRAIL_COLOR[1], TRAIL_COLOR[2], alpha)
-        s = pygame.Surface((2, 2), pygame.SRCALPHA)
-        pygame.draw.circle(s, color, (1, 1), 1)
-        surface.blit(s, (sx, sy))
+    # Convert trail positions to screen coordinates
+    points = [(CENTER[0] + x, CENTER[1] + y) for (x, y) in body.trail]
+    if len(points) < 2:
+        return
+    pygame.draw.lines(surface, TRAIL_COLOR, False, points, 1)
 
 
 def draw_body(surface, body, screen_pos):
