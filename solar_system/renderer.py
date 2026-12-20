@@ -3,7 +3,7 @@
 import math
 import random
 
-# import pygame
+import pygame
 
 # Window dimensions and center
 WINDOW_SIZE = (800, 600)

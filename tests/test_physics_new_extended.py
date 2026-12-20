@@ -15,7 +15,6 @@ import types
 import multiprocessing
 from typing import List, Tuple
 
-import pytest
 
 from solar_system import physics_new
 
