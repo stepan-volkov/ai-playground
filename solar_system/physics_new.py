@@ -140,6 +140,15 @@ class Simulation:
         self.last_tick_ms = 0.0
         self.selected_body = None
         self.pool = multiprocessing.Pool(1)
+        self.pool = multiprocessing.Pool(1)
+        self._pool_created = True
+        self._initialize_bodies_and_moons()
+        self.camera = Camera()
+        self.speed_multiplier = 1.0
+        self.paused = False
+        self.last_tick_ms = 0.0
+        self.selected_body = None
+        self.pool = multiprocessing.Pool(1)
 
     def _initialize_bodies_and_moons(self):
         # Sun
@@ -303,6 +312,13 @@ class Simulation:
             'physics_tick_ms': self.last_tick_ms,
         })
         return state
+
+    def __del__(self):
+        try:
+            self.pool.close()
+            self.pool.join()
+        except Exception:
+            pass
 
 # Expose classes for import
 __all__ = ['Simulation', 'CelestialBody', 'SUN_RADIUS', 'Camera']
