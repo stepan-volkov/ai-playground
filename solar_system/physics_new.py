@@ -53,6 +53,7 @@ class CelestialBody:
         self.spin_angle = 0.0
         self.vel = [0.0, 0.0, 0.0]
         self.mass = 1.0
+        self.trail = []
         # initial position in 3D space
         theta = self.angle
         r = self.semi_major_axis
@@ -139,17 +140,7 @@ class Simulation:
         self.paused = False
         self.last_tick_ms = 0.0
         self.selected_body = None
-        self.pool = multiprocessing.Pool(1)
-        self.pool = multiprocessing.Pool(1)
-        self._pool_created = True
-        self._initialize_bodies_and_moons()
-        self.camera = Camera()
-        self.speed_multiplier = 1.0
-        self.paused = False
-        self.last_tick_ms = 0.0
-        self.selected_body = None
-        self.pool = multiprocessing.Pool(1)
-
+        self.pool = multiprocessing.Pool(10)
     def _initialize_bodies_and_moons(self):
         # Sun
         self.sun = CelestialBody("Sun", 0.0, 1.0, SUN_RADIUS, (255, 255, 0))
@@ -242,6 +233,11 @@ class Simulation:
             body.pos[0] += body.vel[0] * eff_dt
             body.pos[1] += body.vel[1] * eff_dt
             body.pos[2] += body.vel[2] * eff_dt
+        # Trail tracking
+        for body in all_bodies:
+            body.trail.append((body.pos[0], body.pos[1]))
+            if len(body.trail) > 200:
+                body.trail.pop(0)
         # Update angles
         for body in all_bodies:
             body.update(eff_dt)

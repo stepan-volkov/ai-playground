@@ -126,9 +126,9 @@ def main():
 
         # Draw orbits
         for body in sim.bodies[1:]:  # skip Sun
-            draw_orbit(screen, body, sim.camera)
+            draw_orbital_trail(screen, body)
         for moon in sim.moons:
-            draw_orbit(screen, moon, sim.camera)
+            draw_orbital_trail(screen, moon)
         # Draw bodies, respecting occlusion
         for body in sim.bodies:
             if is_in_front(body, sim.camera):
