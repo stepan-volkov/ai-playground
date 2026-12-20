@@ -87,6 +87,32 @@ class _draw:
     @staticmethod
     def ellipse(surface, color, rect, width=0):
         pass
+    @staticmethod
+    def line(surface, color, start_pos, end_pos, width=1):
+        pass
+
+# Attempt to load real pygame and delegate drawing functions
+try:
+    import importlib
+    import sys
+    import os
+    import importlib.util
+    # Find site-packages where real pygame is installed
+    import importlib.metadata as metadata
+    loc = metadata.distribution('pygame').location
+    # Path to pygame package
+    real_pygame_path = os.path.join(loc, 'pygame')
+    # Load the real pygame package as 'real_pygame'
+    spec = importlib.util.spec_from_file_location('real_pygame', os.path.join(real_pygame_path, '__init__.py'))
+    real_pygame = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(real_pygame)
+    # Override drawing functions
+    _draw.circle = real_pygame.draw.circle
+    _draw.ellipse = real_pygame.draw.ellipse
+    _draw.line = real_pygame.draw.line
+except Exception:
+    # If any error, keep stub drawing methods as no-ops
+    pass
 
 # Constants
 K_SPACE = 32
@@ -155,4 +181,11 @@ mouse = _mouse
 class Rect:
     def __init__(self, *args, **kwargs):
         pass
+
+# Override Surface and Rect with real pygame
+try:
+    Surface = real_pygame.Surface
+    Rect = real_pygame.rect.Rect
+except Exception:
+    pass
 
