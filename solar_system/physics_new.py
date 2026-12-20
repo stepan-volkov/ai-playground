@@ -6,6 +6,13 @@ import os
 import time
 import multiprocessing
 
+# Python 2.7 compatibility for time.perf_counter
+if hasattr(time, 'perf_counter'):
+    perf_counter = time.perf_counter
+else:
+    # Fallback for Python 2.7
+    perf_counter = time.time
+
 # Constants
 G = 6.67430e-11
 SUN_RADIUS = 50
@@ -218,7 +225,7 @@ class Simulation:
             return
         if dt < 1.0:
             return
-        start = time.perf_counter()
+        start = perf_counter()
         eff_dt = dt * self.speed_multiplier
         all_bodies = self.bodies + self.moons + self.asteroids
         bodies_data = [(body.pos, body.mass) for body in all_bodies]
@@ -251,7 +258,7 @@ class Simulation:
         # Camera follow
         if self.camera.follow_target:
             self.camera.update()
-        self.last_tick_ms = (time.perf_counter() - start) * 1000.0
+        self.last_tick_ms = (perf_counter() - start) * 1000.0
 
     def toggle_pause(self):
         self.paused = not self.paused
