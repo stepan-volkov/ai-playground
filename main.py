@@ -7,9 +7,43 @@ import threading
 import pygame
 
 from solar_system.models import Simulation
-from solar_system.renderer import draw_starfield, draw_body, draw_selection, _draw_glowing_sun
+from solar_system.renderer import draw_starfield, draw_body, draw_selection, _draw_glowing_sun, draw_orbital_trail
 from solar_system.ui import draw_hud
 from server import start_server
+
+# Helper to draw orbit paths for planets and moons
+
+def draw_orbit(surface, body, camera):
+    """Draw a circular orbit path for a celestial body.
+
+    For planets, the orbit is centered on the Sun (world origin).
+    For moons, it is centered on the parent planet.
+    """
+    if hasattr(body, "parent") and body.parent is not None:
+        center_world = body.parent.position()
+    else:
+        center_world = (0.0, 0.0)
+    center_screen = camera.world_to_screen(center_world)
+    radius = int(body.orbital_radius)
+    pygame.draw.circle(surface, (80, 80, 80), center_screen, radius, 1)
+
+# Helper to determine if a body is in front of the Sun from the camera's view
+
+def is_in_front(body, camera):
+    """Return True if *body* is on the visible side of the Sun.
+
+    The camera offset vector is used as the viewing direction.  If the
+    offset is zero (camera centered on the Sun), all bodies are
+    considered visible.
+    """
+    offset = camera.offset
+    if offset == (0.0, 0.0):
+        return True
+    cam_dir = (-offset[0], -offset[1])
+    pos = body.position()
+    dot = pos[0] * cam_dir[0] + pos[1] * cam_dir[1]
+    return dot >= 0
+
 
 # Constants for the main loop
 FPS = 60
@@ -90,13 +124,20 @@ def main():
         draw_starfield(screen)
         _draw_glowing_sun(screen)
 
-        # Draw orbits and bodies
-        for body in sim.bodies:
-            pos = sim.screen_position(body)
-            draw_body(screen, body, pos)
+        # Draw orbits
+        for body in sim.bodies[1:]:  # skip Sun
+            draw_orbit(screen, body, sim.camera)
         for moon in sim.moons:
-            pos = sim.screen_position(moon)
-            draw_body(screen, moon, pos)
+            draw_orbit(screen, moon, sim.camera)
+        # Draw bodies, respecting occlusion
+        for body in sim.bodies:
+            if is_in_front(body, sim.camera):
+                pos = sim.screen_position(body)
+                draw_body(screen, body, pos)
+        for moon in sim.moons:
+            if is_in_front(moon, sim.camera):
+                pos = sim.screen_position(moon)
+                draw_body(screen, moon, pos)
 
         # Draw selection highlight
         if sim.selected_body:
