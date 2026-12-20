@@ -40,7 +40,7 @@ def run_e2e():
         # Wait for assets to load
         time.sleep(1)
         # No console errors expected
-        assert not errors, f"Console errors: {errors}"
+        assert not errors, "Console errors: " + str(errors)
         # Verify canvas exists and has non-zero dimensions
         canvas = page.query_selector('canvas')
         assert canvas, "Canvas not found"
