@@ -109,35 +109,7 @@ def make_handler(simulation):
     
 
         def get_state(self):
-            state = []
-            for body in self.simulation.bodies + self.simulation.moons:
-                pos3d = body.position()
-                sx, sy = self.simulation.camera.world_to_screen(pos3d)
-                # Approximate velocity magnitude
-                v_theta = 2 * math.pi / body.orbital_period * self.simulation.speed_multiplier
-                r = math.hypot(pos3d[0], pos3d[1])
-                vx = -r * math.sin(body.angle) * v_theta
-                vy = r * math.cos(body.angle) * v_theta
-                # Rotate velocity by inclination
-                i_rad = math.radians(body.inclination)
-                vy_rot = vy * math.cos(i_rad) - 0 * math.sin(i_rad)
-                vz_rot = vy * math.sin(i_rad) + 0 * math.cos(i_rad)
-                state.append({
-                    'name': body.name,
-                    'x': pos3d[0],
-                    'y': pos3d[1],
-                    'z': pos3d[2],
-                    'vx': vx,
-                    'vy': vy_rot,
-                    'vz': vz_rot,
-                    'radius': body.radius * self.simulation.camera.zoom,
-                    'semi_major_axis': body.semi_major_axis,
-                    'eccentricity': body.eccentricity,
-                    'inclination': body.inclination,
-                    'axial_tilt': body.axial_tilt,
-                    'rotation_angle': body.spin_angle,
-                })
-            return state
+            return self.simulation.get_state()
 
     return SolarSystemHandler
 
