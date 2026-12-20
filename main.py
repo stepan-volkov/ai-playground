@@ -7,7 +7,7 @@ import threading
 import pygame
 
 from solar_system.models import Simulation
-from solar_system.renderer import draw_starfield, draw_body, draw_selection, _draw_glowing_sun, draw_orbital_trail
+from solar_system.renderer import draw_starfield, draw_body, draw_selection, _draw_glowing_sun, draw_orbit
 from solar_system.ui import draw_hud
 from server import start_server
 

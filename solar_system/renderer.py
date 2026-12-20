@@ -53,7 +53,21 @@ def draw_starfield(surface):
             added += 1
 
 
-def draw_orbital_trail(surface, body):
+def draw_orbit(surface, body, camera):
+    """Draw a circular orbit path for a celestial body.
+
+    For planets, the orbit is centered on the Sun (world origin). For moons, the
+    center is the parent planet. The radius is scaled by the camera zoom.
+    """
+    # Determine orbit center
+    if hasattr(body, "parent") and body.parent is not None:
+        center_world = body.parent.position()
+    else:
+        center_world = (0.0, 0.0)
+    center_screen = camera.world_to_screen(center_world)
+    radius_screen = int(body.semi_major_axis * camera.zoom)
+    pygame.draw.circle(surface, (80, 80, 80), center_screen, radius_screen, 1)
+
     if not hasattr(body, "trail") or len(body.trail) < 2:
         return
     points = [(CENTER[0] + x, CENTER[1] + y) for (x, y) in body.trail]
