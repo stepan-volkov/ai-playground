@@ -20,27 +20,27 @@ A server-heavy, thin-client architecture for browser-based simulations.
 │       │   ├── simulation.py # Orbital simulation logic
 │       │   ├── textures.py   # Texture generation functions
 │       │   └── models.py     # Planet/moon data models
-│       ├── frontend/          # Browser rendering, controls, and assets
-│       │   ├── index.html
-│       │   └── src/
-│       │       ├── index.js
-│       │       └── hud.js
-│       ├── assets/            # Static assets (three.js, etc.)
-│       └── texture_cache/     # Cached textures
+│       └── frontend/          # Browser rendering, controls, and assets
+│           ├── index.html
+│           └── src/
+│               └── index.js
 │
 ├── tests/                     # Tests
-│   ├── shared/               # Shared server tests
-│   │   └── conftest.py
 │   ├── solar_system/         # Solar system unit and integration tests
 │   │   ├── test_simulation.py
 │   │   └── test_textures.py
-│   └── end_to_end/           # Browser tests
-│       └── test_e2e.py
+│   └── end_to_end/           # Browser tests, grouped by simulation
+│       └── solar_system/
+│           ├── conftest.py
+│           └── test_solar_system_browser.py
 │
 ├── Makefile                   # Build and test commands
 ├── requirements.txt           # Python dependencies
 └── AGENTS.md                  # Project guidelines
 ```
+
+Generated artifacts are not committed: `texture_cache/`, `backend/assets/`, and
+`server/assets/` are created on demand and ignored by git.
 
 ## Architecture
 
@@ -72,6 +72,9 @@ make test end-to-end
 # Run solar system end-to-end tests
 make test end-to-end solar-system
 ```
+
+The browser end-to-end tests require Playwright plus a system Chrome/Chromium
+and use the system `python3` interpreter (it is not part of the `venv`).
 
 ### Run Server
 

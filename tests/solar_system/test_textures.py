@@ -9,7 +9,9 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 import numpy as np
+import pytest
 from PIL import Image
+import simulations.solar_system.backend.textures as textures_module
 from simulations.solar_system.backend.textures import (
     generate_sun_texture,
     generate_planet_texture,
@@ -19,8 +21,18 @@ from simulations.solar_system.backend.textures import (
     get_texture_hash,
     cache_texture,
     get_cached_texture,
-    TEXTURE_CACHE_DIR
 )
+
+
+@pytest.fixture(autouse=True)
+def isolated_texture_dirs(tmp_path, monkeypatch):
+    """Redirect the texture cache and serving assets to a throwaway directory."""
+    cache_dir = tmp_path / 'texture_cache'
+    assets_dir = tmp_path / 'assets'
+    cache_dir.mkdir()
+    monkeypatch.setattr(textures_module, 'TEXTURE_CACHE_DIR', str(cache_dir))
+    monkeypatch.setattr(textures_module.app, 'static_folder', str(assets_dir))
+    yield cache_dir
 
 
 class TestTextureGeneration:
@@ -103,9 +115,6 @@ class TestTextureCaching:
         image2 = get_cached_texture(filename1)
         assert image2 is not None, "Cached texture should be retrievable"
         assert np.array_equal(np.array(image1), np.array(image2)), "Retrieved texture should match original"
-        
-        if os.path.exists(filename1):
-            os.remove(filename1)
 
 
 class TestGenerateAllTextures:
@@ -115,7 +124,7 @@ class TestGenerateAllTextures:
         """All textures should be generated"""
         generate_all_textures()
         
-        cache_files = os.listdir(TEXTURE_CACHE_DIR)
+        cache_files = os.listdir(textures_module.TEXTURE_CACHE_DIR)
         png_files = [f for f in cache_files if f.endswith('.png')]
         assert len(png_files) > 0, "Should have generated some PNG textures"
 

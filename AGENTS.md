@@ -9,16 +9,16 @@ renders state and sends user actions.
 
 ## Current structure
 
-- `solar_system/backend.py` contains the current Flask app and simulation logic.
-- `solar_system/frontend/` contains the current browser interface.
-- `tests/` contains backend tests and browser end-to-end tests.
+- `server/` contains the shared Flask app, routing, and lifecycle.
+- `simulations/solar_system/backend/` contains the orbital simulation state,
+  texture generation, and simulation-specific API.
+- `simulations/solar_system/frontend/` contains the browser interface.
+- `tests/solar_system/` contains unit and integration tests; `tests/end_to_end/`
+  contains browser end-to-end tests, grouped by simulation.
 - `Makefile` defines installation, execution, and test commands.
-- Root-level simulation scripts, `server.py`, and `solar-system/` contain older
-  implementations or assets. Check their usage before changing or removing them.
 
-The current layout and Makefile do not yet fully meet the architecture and
-command requirements below. Improve them when working on the relevant task;
-do not assume the target structure is already implemented.
+Generated artifacts (`texture_cache/`, `backend/assets/`, `server/assets/`) are
+created on demand and are not committed.
 
 ## Target structure
 

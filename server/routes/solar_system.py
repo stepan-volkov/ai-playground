@@ -3,31 +3,26 @@ Solar system simulation routes.
 All heavy computation runs on the Python backend server.
 """
 
-from flask import Blueprint, jsonify, send_from_directory
+from flask import Blueprint, jsonify, send_from_directory, request
 import sys
 import os
 
-# Add parent directory to path for imports
+# Add project root to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from simulations.solar_system.backend.textures import (
-    generate_sun_texture,
-    generate_planet_texture,
-    generate_moon_texture,
-    generate_ring_texture,
     generate_all_textures,
-    get_cached_texture,
-    cache_texture,
     TEXTURE_CACHE_DIR,
-    app as textures_app
 )
 from simulations.solar_system.backend.simulation import (
-    OrbitalSimulation,
     sim_state,
     state_lock,
     sim,
-    simulation_loop
+    simulation_loop,
+    MOONS,
 )
+
+_simulation_started = False
 
 # Create blueprint for solar system routes
 solar_system_bp = Blueprint('solar_system', __name__, url_prefix='/solar-system')
@@ -83,7 +78,7 @@ def get_state():
                 'texture': f'planet_{name}.png'
             }
         
-        for planet in ['earth', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune', 'neptune']:
+        for planet in ['earth', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune']:
             if planet not in state['planets']:
                 continue
             state['moons'][planet] = {}
@@ -94,7 +89,7 @@ def get_state():
                     state['moons'][planet][moon_name] = {
                         'position': pos,
                         'angle': sim.moon_angles.get(planet, {}).get(moon_name, 0.0),
-                        'texture': f'moon_{planet}_{moon_name}.png'
+                        'texture': f'moon_{moon_name}.png'
                     }
             # If moons is a list, skip (no moons to render)
         
@@ -115,53 +110,144 @@ def serve_solar_asset(filename):
         'planet_saturn.png': 'planet_saturn.png',
         'planet_uranus.png': 'planet_uranus.png',
         'planet_neptune.png': 'planet_neptune.png',
-        'moon_earth_moon.png': 'moon_moon.png',
-        'moon_mars_phobos.png': 'moon_phobos.png',
-        'moon_mars_deimos.png': 'moon_deimos.png',
-        'moon_jupiter_io.png': 'moon_io.png',
-        'moon_jupiter_europa.png': 'moon_europa.png',
-        'moon_jupiter_ganymede.png': 'moon_ganymede.png',
-        'moon_jupiter_callisto.png': 'moon_callisto.png',
-        'moon_saturn_titan.png': 'moon_titan.png',
-        'moon_uranus_miranda.png': 'moon_miranda.png',
-        'moon_uranus_ariel.png': 'moon_ariel.png',
-        'moon_uranus_umbriel.png': 'moon_umbriel.png',
-        'moon_uranus_titania.png': 'moon_titania.png',
-        'moon_uranus_obelia.png': 'moon_obelia.png',
-        'moon_neptune_trisaga.png': 'moon_trisaga.png',
-        'moon_neptune_proteus.png': 'moon_proteus.png',
-        'moon_neptune_nereid.png': 'moon_nereid.png',
+        'moon_moon.png': 'moon_moon.png',
+        'moon_phobos.png': 'moon_phobos.png',
+        'moon_deimos.png': 'moon_deimos.png',
+        'moon_io.png': 'moon_io.png',
+        'moon_europa.png': 'moon_europa.png',
+        'moon_ganymede.png': 'moon_ganymede.png',
+        'moon_callisto.png': 'moon_callisto.png',
+        'moon_titan.png': 'moon_titan.png',
+        'moon_miranda.png': 'moon_miranda.png',
+        'moon_ariel.png': 'moon_ariel.png',
+        'moon_umbriel.png': 'moon_umbriel.png',
+        'moon_titania.png': 'moon_titania.png',
+        'moon_obelia.png': 'moon_obelia.png',
+        'moon_trisaga.png': 'moon_trisaga.png',
+        'moon_proteus.png': 'moon_proteus.png',
+        'moon_nereid.png': 'moon_nereid.png',
         'saturn_ring.png': 'saturn_ring.png'
     }
     
-    cached_name = texture_map.get(filename, filename)
-    hash_key = f"{cached_name}"
-    filepath = os.path.join(TEXTURE_CACHE_DIR, f"{hash_key}.png")
+    # Get the actual filename from the texture map
+    actual_filename = texture_map.get(filename, filename)
+    filepath = os.path.join(TEXTURE_CACHE_DIR, actual_filename)
     
     if os.path.exists(filepath):
-        return send_from_directory(TEXTURE_CACHE_DIR, f"{hash_key}.png")
-    
-    # Try assets folder as fallback
-    assets_filepath = os.path.join(app.static_folder, f"{hash_key}.png")
-    if os.path.exists(assets_filepath):
-        return send_from_directory(app.static_folder, f"{hash_key}.png")
+        return send_from_directory(TEXTURE_CACHE_DIR, actual_filename)
     
     return jsonify({'error': f'Texture not found: {filename}'}), 404
 
 
+@solar_system_bp.route('/frontend/<path:filename>')
+def serve_frontend_file(filename):
+    """Serve solar system frontend files"""
+    frontend_dir = os.path.join(
+        os.path.dirname(__file__),
+        '..',
+        '..',
+        'simulations',
+        'solar_system',
+        'frontend'
+    )
+    return send_from_directory(frontend_dir, filename)
+
+
+EXPECTED_TEXTURES = [
+    'sun.png',
+    'planet_mercury.png', 'planet_venus.png', 'planet_earth.png', 'planet_mars.png',
+    'planet_jupiter.png', 'planet_saturn.png', 'planet_uranus.png', 'planet_neptune.png',
+    'moon_moon.png', 'moon_phobos.png', 'moon_deimos.png', 'moon_io.png', 'moon_europa.png',
+    'moon_ganymede.png', 'moon_callisto.png', 'moon_titan.png', 'moon_miranda.png',
+    'moon_ariel.png', 'moon_umbriel.png', 'moon_titania.png', 'moon_obelia.png',
+    'moon_trisaga.png', 'moon_proteus.png', 'moon_nereid.png',
+    'saturn_ring.png',
+]
+
+
+def textures_present():
+    """Return True if every expected texture already exists in the cache"""
+    return all(os.path.exists(os.path.join(TEXTURE_CACHE_DIR, name)) for name in EXPECTED_TEXTURES)
+
+
+def sync_shared_assets():
+    """Ensure the shared /assets folder has every expected texture
+
+    The shared server serves frontend textures from server/assets, while the
+    simulation backend caches and generates them in its own texture_cache.
+    Copy only the files that are missing.
+    """
+    assets_dir = os.path.join(os.path.dirname(__file__), '..', 'assets')
+    os.makedirs(assets_dir, exist_ok=True)
+    for name in EXPECTED_TEXTURES:
+        src = os.path.join(TEXTURE_CACHE_DIR, name)
+        dst = os.path.join(assets_dir, name)
+        if os.path.exists(src) and not os.path.exists(dst):
+            import shutil
+            shutil.copy2(src, dst)
+
+
 def init_simulation():
-    """Initialize and start the simulation"""
-    global sim
-    
-    # Generate textures
-    print("Generating textures...")
-    generate_all_textures()
-    
-    # Create new simulation instance
-    sim = OrbitalSimulation()
-    
-    # Start simulation loop in background thread
-    thread = __import__('threading').Thread(target=simulation_loop, daemon=True)
-    thread.start()
-    
-    print("Solar system simulation initialized.")
+    """Initialize and start the simulation (idempotent)"""
+    global _simulation_started
+
+    if not textures_present():
+        print("Generating textures...")
+        generate_all_textures()
+    sync_shared_assets()
+
+    if not _simulation_started:
+        thread = __import__('threading').Thread(target=simulation_loop, daemon=True)
+        thread.start()
+        _simulation_started = True
+        print("Solar system simulation initialized.")
+
+    return _simulation_started
+
+
+# ---------------------------------------------------------------------------
+# Control endpoints: the browser only sends user actions; the server keeps
+# authoritative simulation state.
+# ---------------------------------------------------------------------------
+
+@solar_system_bp.route('/pause', methods=['POST'])
+def pause_simulation():
+    """Pause the simulation clock and orbital motion"""
+    with state_lock:
+        sim_state['paused'] = True
+    return jsonify({'paused': True})
+
+
+@solar_system_bp.route('/resume', methods=['POST'])
+def resume_simulation():
+    """Resume the simulation clock and orbital motion"""
+    with state_lock:
+        sim_state['paused'] = False
+    return jsonify({'paused': False})
+
+
+@solar_system_bp.route('/reset', methods=['POST'])
+def reset_simulation():
+    """Reset angles, sim time, speed, and paused flag"""
+    with state_lock:
+        sim.reset()
+        sim_state['sim_time'] = 0.0
+        sim_state['speed'] = 1.0
+        sim_state['paused'] = False
+    return jsonify({'sim_time': 0.0, 'speed': 1.0, 'paused': False})
+
+
+@solar_system_bp.route('/speed', methods=['POST'])
+def set_speed():
+    """Set simulation speed (clamped to 0..10)"""
+    data = request.get_json(silent=True) or {}
+    try:
+        speed = float(data.get('speed', 1.0))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Invalid speed: expected a number'}), 400
+    if speed < 0:
+        return jsonify({'error': 'Speed cannot be negative'}), 400
+    speed = min(10.0, speed)
+    with state_lock:
+        sim_state['speed'] = speed
+    return jsonify({'speed': speed})

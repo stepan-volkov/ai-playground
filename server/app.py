@@ -3,8 +3,13 @@ Shared Flask application for hosting simulations.
 Routes simulations to their respective backends.
 """
 
-from flask import Flask, jsonify, send_from_directory
+import sys
 import os
+
+# Add the project root to Python path to ensure proper imports
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from flask import Flask, jsonify, send_from_directory, redirect
 
 app = Flask(__name__, static_folder='assets', static_url_path='/assets')
 
@@ -20,25 +25,32 @@ def serve_asset(filename):
     return send_from_directory(app.static_folder, filename)
 
 
-# Default route - redirect to solar system
+# Default route - redirect to the solar system simulation
 @app.route('/')
 def index():
-    """Redirect to solar system simulation"""
-    return app.send_static_file('index.html')
+    """Redirect to the solar system simulation"""
+    return redirect('/solar-system/')
 
 
-# Placeholder for future simulations
-def register_simulation_routes(simulation_name, blueprint):
-    """
-    Register routes for a new simulation.
-    
-    Args:
-        simulation_name: Name of the simulation (e.g., 'solar-system')
-        blueprint: Flask blueprint with routes to register
-    """
-    app.register_blueprint(blueprint, url_prefix='/%s' % simulation_name)
+# Register solar system routes
+def register_solar_system_routes():
+    """Register the solar system simulation routes"""
+    from server.routes.solar_system import solar_system_bp, init_simulation
+    app.register_blueprint(solar_system_bp, url_prefix='/solar-system')
+    return init_simulation
+
+
+register_solar_system_routes()
+
+
+def start_solar_system():
+    """Start the solar system simulation clock and background thread"""
+    from server.routes.solar_system import init_simulation
+    init_simulation()
 
 
 if __name__ == '__main__':
+    # Register all simulation routes when starting the server
+    start_solar_system()
     print("Starting shared server...")
     app.run(host='0.0.0.0', port=5000, debug=False)

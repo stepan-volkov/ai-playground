@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ccircle cx=%2250%22 cy=%2250%22 r=%2242%22 fill=%22%23FCD34D%22/%3E%3C/svg%3E">
     <title>Solar System Simulation</title>
     <style>
         * {
@@ -126,6 +127,23 @@
             transform: translate(-50%, -50%);
             font-size: 24px;
             color: #4CAF50;
+            z-index: 10;
+        }
+
+        #status {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(80, 0, 0, 0.85);
+            border: 1px solid rgba(255, 100, 100, 0.6);
+            border-radius: 8px;
+            padding: 8px 16px;
+            font-size: 13px;
+            color: #ffb3b3;
+            display: none;
+            pointer-events: none;
+            z-index: 10;
         }
     </style>
 </head>
@@ -154,6 +172,7 @@
             </div>
         </div>
         <div id="fps-counter">FPS: 0</div>
+        <div id="status" role="alert" aria-live="polite"></div>
     </div>
     
     <script type="importmap">
@@ -163,6 +182,6 @@
         }
     }
     </script>
-    <script type="module" src="/solar-system/frontend/src/index.js"></script>
+    <script type="module" src="/solar-system/frontend/src/index.js?v=1&reload=true&ts=1"></script>
 </body>
 </html>

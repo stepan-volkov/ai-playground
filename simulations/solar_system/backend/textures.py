@@ -21,12 +21,19 @@ def generate_sun_texture(server=True):
     """Generate photorealistic Sun texture with granulation and sunspots"""
     width, height = 2048, 1024
     
-    # Create base brightness - MAXIMUM brightness (Sun is extremely bright)
-    base = np.full((height, width), 1.0)  # Maximum base brightness
+    # Create base brightness - the Sun is extremely bright but not flat white
+    base = np.full((height, width), 0.78)
     
-    # Add random granulation cells (more intense)
-    granulation = np.random.rand(height, width) * 0.25
+    # Add granulation: bright cells with darker pits (sunspots)
+    granulation = np.random.rand(height, width) * 0.30
     base += granulation
+    # Darker sunspots as elliptical blobs
+    yy, xx = np.meshgrid(np.arange(height), np.arange(width), indexing='ij')
+    for _ in range(10):
+        cr, cc = np.random.randint(0, height), np.random.randint(0, width)
+        ry, rx = np.random.uniform(10, 30), np.random.uniform(20, 60)
+        spots = ((yy - cr) / ry) ** 2 + ((xx - cc) / rx) ** 2 < 1.0
+        base[spots] -= np.random.uniform(0.10, 0.22)
     
     # Add some horizontal banding (solar rotation effect) - more prominent
     lat = np.linspace(0, np.pi, height)
@@ -35,7 +42,7 @@ def generate_sun_texture(server=True):
     
     # Convert to RGB
     base_rgb = np.stack([base, base, base], axis=-1)
-    image = Image.fromarray((base_rgb * 255).astype(np.uint8))
+    image = Image.fromarray(np.clip(base_rgb * 255, 0, 255).astype(np.uint8))
     
     # Cache if server=True
     if server:
@@ -75,7 +82,7 @@ def generate_planet_texture(body_name, server=True):
     
     # Convert to RGB
     base_rgb = np.stack([base, base, base], axis=-1)
-    image = Image.fromarray((base_rgb * 255).astype(np.uint8))
+    image = Image.fromarray(np.clip(base_rgb * 255, 0, 255).astype(np.uint8))
     
     # Cache if server=True
     if server:
@@ -94,7 +101,7 @@ def generate_moon_texture(moon_name, server=True):
     
     # Convert to RGB
     base_rgb = np.stack([base, base, base], axis=-1)
-    image = Image.fromarray((base_rgb * 255).astype(np.uint8))
+    image = Image.fromarray(np.clip(base_rgb * 255, 0, 255).astype(np.uint8))
     
     # Cache if server=True
     if server:
@@ -104,44 +111,35 @@ def generate_moon_texture(moon_name, server=True):
 
 
 def generate_ring_texture(server=True):
-    """Generate Saturn's ring texture"""
-    width, height = 2048, 512
-    base = np.zeros((height, width))
-    
-    # Inner ring (reduced from 70000-100000 to 15000-25000)
-    for r in range(15000, 25000):
-        theta = np.linspace(0, 2*np.pi, width)
-        for i, t in enumerate(theta):
-            x = int(r * np.cos(t))
-            y = int(r * np.sin(t))
-            if 0 <= x < width and 0 <= y < height:
-                base[y, x] = 0.8
-    
-    # Cassini Division (reduced from 110000-120000 to 25000-35000)
-    for r in range(25000, 35000):
-        theta = np.linspace(0, 2*np.pi, width)
-        for i, t in enumerate(theta):
-            x = int(r * np.cos(t))
-            y = int(r * np.sin(t))
-            if 0 <= x < width and 0 <= y < height:
-                base[y, x] = 0.3
-    
-    # Outer ring (reduced from 120000-140000 to 35000-45000)
-    for r in range(35000, 45000):
-        theta = np.linspace(0, 2*np.pi, width)
-        for i, t in enumerate(theta):
-            x = int(r * np.cos(t))
-            y = int(r * np.sin(t))
-            if 0 <= x < width and 0 <= y < height:
-                base[y, x] = 0.7
-    
-    base_rgb = np.stack([base, base, base], axis=-1)
-    image = Image.fromarray((base_rgb * 255).astype(np.uint8))
-    
-    # Cache if server=True
+    """Generate Saturn's ring texture (planar UV, radially banded)"""
+    size = 2048
+    center = size / 2.0
+    coords = np.arange(size, dtype=np.float64)
+    yy, xx = np.meshgrid(coords, coords, indexing='ij')
+    r = np.sqrt((xx - center) ** 2 + (yy - center) ** 2) / center
+
+    # Ring occupies ~0.5-1.0 of the half-size; Cassini division in between
+    color = np.array([0.78, 0.72, 0.60], dtype=np.float64)
+    image = np.zeros((size, size, 3), dtype=np.float64)
+
+    def _paint(mask, brightness):
+        image[mask] = [color[0] * 255 * brightness,
+                       color[1] * 255 * brightness,
+                       color[2] * 255 * brightness]
+
+    _paint((r >= 0.50) & (r < 0.60), 0.85)
+    _paint((r >= 0.60) & (r < 0.68), 1.0)
+    _paint((r >= 0.68) & (r < 0.76), 0.5)   # Cassini division
+    _paint((r >= 0.76) & (r < 0.92), 0.9)
+    _paint((r >= 0.92) & (r <= 1.00), 0.6)
+
+    # The hole (center) is painted black; the ring mesh stays transparent
+    # there because RingGeometry has no triangles for it.
+    image = Image.fromarray(np.clip(image, 0, 255).astype(np.uint8), 'RGB')
+
     if server:
         cache_texture('saturn_ring', image)
-    
+
     return image
 
 
@@ -157,11 +155,22 @@ def generate_all_textures():
     generate_planet_texture('saturn', server=True)
     generate_planet_texture('uranus', server=True)
     generate_planet_texture('neptune', server=True)
+    generate_moon_texture('moon', server=True)
+    generate_moon_texture('phobos', server=True)
+    generate_moon_texture('deimos', server=True)
     generate_moon_texture('io', server=True)
     generate_moon_texture('europa', server=True)
     generate_moon_texture('ganymede', server=True)
     generate_moon_texture('callisto', server=True)
     generate_moon_texture('titan', server=True)
+    generate_moon_texture('miranda', server=True)
+    generate_moon_texture('ariel', server=True)
+    generate_moon_texture('umbriel', server=True)
+    generate_moon_texture('titania', server=True)
+    generate_moon_texture('obelia', server=True)
+    generate_moon_texture('trisaga', server=True)
+    generate_moon_texture('proteus', server=True)
+    generate_moon_texture('nereid', server=True)
     generate_ring_texture(server=True)
     print("All textures generated and cached.")
 
@@ -173,12 +182,13 @@ def get_texture_hash(filename):
 
 def cache_texture(filename, image):
     """Cache texture to disk"""
-    hash_key = get_texture_hash(filename)
-    filepath = os.path.join(TEXTURE_CACHE_DIR, f"{hash_key}.png")
-    assets_filepath = os.path.join(app.static_folder, f"{hash_key}.png")
+    # Use human-readable names instead of hashing; accept names with or without a .png extension
+    filename = filename if filename.endswith('.png') else f"{filename}.png"
+    filepath = os.path.join(TEXTURE_CACHE_DIR, filename)
+    assets_filepath = os.path.join(app.static_folder, filename)
     
-    # Convert to RGB if necessary
-    if image.mode != 'RGB':
+    # Keep alpha for the ring texture; convert other modes to RGB
+    if image.mode not in ('RGB', 'RGBA'):
         image = image.convert('RGB')
     
     # Save to cache directory
@@ -193,22 +203,25 @@ def cache_texture(filename, image):
 
 def get_cached_texture(filename):
     """Get texture from cache"""
-    hash_key = get_texture_hash(filename)
-    filepath = os.path.join(TEXTURE_CACHE_DIR, f"{hash_key}.png")
-    
+    # Matches the human-readable naming used by cache_texture
+    if not filename.endswith('.png'):
+        filename = f"{filename}.png"
+    filepath = os.path.join(TEXTURE_CACHE_DIR, filename)
+
     if os.path.exists(filepath):
         return Image.open(filepath)
-    
+
     # Generate if not cached
-    if filename == 'sun':
+    name = filename[:-4] if filename.endswith('.png') else filename
+    if name == 'sun':
         image = generate_sun_texture()
-    elif filename in ['mercury', 'venus', 'earth', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune']:
-        image = generate_planet_texture(filename)
-    elif filename in ['io', 'europa', 'ganymede', 'callisto', 'titan', 'miranda', 'ariel', 'umbriel', 'titania', 'obelia', 'trisaga', 'proteus', 'nereid']:
-        image = generate_moon_texture(filename)
-    elif filename == 'saturn_ring':
+    elif name.startswith('planet_'):
+        image = generate_planet_texture(name[len('planet_'):])
+    elif name.startswith('moon_'):
+        image = generate_moon_texture(name[len('moon_'):])
+    elif name == 'saturn_ring':
         image = generate_ring_texture()
     else:
         return None
-    
+
     return cache_texture(filename, image)

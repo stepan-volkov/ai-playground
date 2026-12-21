@@ -23,6 +23,9 @@ playwright-report/
 
 # Generated simulation data
 solar_system/texture_cache/
+**/texture_cache/
+**/backend/assets/
+server/assets/
 
 # JavaScript dependencies and build caches
 node_modules/

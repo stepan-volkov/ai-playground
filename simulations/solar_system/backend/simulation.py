@@ -86,6 +86,12 @@ class OrbitalSimulation:
                     angular_velocity = moon_params['velocity'] * speed * dt
                     self.moon_angles[planet][moon_name] = (moon_angle + angular_velocity) % (2 * np.pi)
     
+    def reset(self):
+        """Reset all planet and moon angles to zero"""
+        self.planet_angles = {name: 0.0 for name in PLANETS}
+        self.moon_angles = {}
+        self._init_moon_angles()
+
     def get_planet_position(self, name):
         """Get planet position in 3D space"""
         if name not in PLANETS:
@@ -129,17 +135,18 @@ class OrbitalSimulation:
 def simulation_loop():
     """Background simulation loop that updates orbital positions"""
     last_update = time.time()
-    
+
     while True:
         current_time = time.time()
         dt = current_time - last_update
-        
+
         if dt > 0:
             with state_lock:
-                sim_state['sim_time'] += dt * sim_state['speed']
-                sim.update(sim_state['dt'], sim_state['speed'])
+                if not sim_state['paused']:
+                    sim_state['sim_time'] += dt * sim_state['speed']
+                    sim.update(dt, sim_state['speed'])
             last_update = current_time
-        
+
         time.sleep(1/60.0)
 
 
