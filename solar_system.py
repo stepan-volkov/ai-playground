@@ -268,7 +268,7 @@ def draw_starfield(surface: pygame.Surface):
 
 def draw_orbital_trail(surface: pygame.Surface, body: CelestialBody):
     """
-    Draw a subtle orbit path.
+    Draw a visible orbit path.
     """
     radius = int(body.orbital_radius)
     rect = pygame.Rect(
@@ -277,7 +277,7 @@ def draw_orbital_trail(surface: pygame.Surface, body: CelestialBody):
         radius * 2,
         radius * 2,
     )
-    pygame.draw.circle(surface, (50, 50, 50), CENTER, radius, 1)
+    pygame.draw.circle(surface, (100, 100, 255), CENTER, radius, 2)
 
 
 def draw_body(surface: pygame.Surface, body: CelestialBody, screen_pos: Tuple[float, float]):

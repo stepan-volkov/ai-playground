@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>3D Solar System Test</title>
+  <style>
+    body { margin:0; overflow:hidden; }
+    canvas { display:block; }
+  </style>
+  <!-- Load THREE.js from CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.132.2/build/three.min.js"></script>
+</head>
+<body>
+  <canvas id="scene" width="800" height="600"></canvas>
+  
+  <script>
+    // Initialize THREE.js scene
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(75, 800 / 600, 0.1, 10000);
+    camera.position.z = 500;
+    
+    const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('scene'), antialias: true });
+    renderer.setClearColor(0x000000);
+    renderer.setSize(800, 600);
+    renderer.sortObjects = true;
+    
+    // Lighting
+    const ambientLight = new THREE.AmbientLight(0x404040); // Soft ambient light for night side
+    scene.add(ambientLight);
+    
+    const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+    sunLight.position.set(0, 0, 0);
+    sunLight.castShadow = true;
+    scene.add(sunLight);
+    
+    // Enable shadows
+    renderer.shadowMap.enabled = true;
+    
+    // Create a test sphere (Earth)
+    const earthGeometry = new THREE.SphereGeometry(50, 64, 64);
+    const earthMaterial = new THREE.MeshStandardMaterial({
+      color: 0x3498db,
+      roughness: 0.8,
+      metalness: 0.1
+    });
+    const earth = new THREE.Mesh(earthGeometry, earthMaterial);
+    earth.position.set(0, 0, 0);
+    scene.add(earth);
+    
+    // Animation loop
+    let rotation = 0;
+    function animate() {
+      requestAnimationFrame(animate);
+      
+      // Rotate Earth around its polar axis (Y axis)
+      rotation += 0.01;
+      earth.rotation.y = rotation;
+      
+      // Rotate camera
+      camera.position.x = Math.sin(rotation * 0.5) * 500;
+      camera.position.z = Math.cos(rotation * 0.5) * 500;
+      camera.lookAt(0, 0, 0);
+      
+      renderer.render(scene, camera);
+    }
+    
+    animate();
+  </script>
+</body>
+</html>

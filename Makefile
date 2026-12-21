@@ -1,6 +1,6 @@
 # Makefile for Solar System simulation
 
-.PHONY: install run solar-simulation
+.PHONY: install run solar-simulation test
 
 # Install dependencies
 install:
@@ -12,6 +12,10 @@ run: solar-simulation
 
 solar-simulation: main.py
 	venv/bin/python main.py
+
+# Run tests
+test:
+	venv/bin/pytest tests/
 
 # Docker build and run
 
