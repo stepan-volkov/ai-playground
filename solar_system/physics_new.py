@@ -140,14 +140,14 @@ class Camera:
 
 # Simulation engine
 class Simulation:
-    def __init__(self):
+    def __init__(self, pool_size=None):
         self._initialize_bodies_and_moons()
         self.camera = Camera()
         self.speed_multiplier = 1.0
         self.paused = False
         self.last_tick_ms = 0.0
         self.selected_body = None
-        self.pool = multiprocessing.Pool(10)
+        self.pool = multiprocessing.Pool(os.cpu_count() or 2)
     def _initialize_bodies_and_moons(self):
         # Sun
         self.sun = CelestialBody("Sun", 0.0, 1.0, SUN_RADIUS, (255, 255, 0))
@@ -200,6 +200,7 @@ class Simulation:
 
         # Asteroid belt (not included in bodies for state)
         self.asteroids = []
+        # Generate asteroid belt
         for i in range(2000):
             r = random.uniform(150.0, 200.0)
             theta = random.uniform(0, 2 * math.pi)
@@ -211,6 +212,21 @@ class Simulation:
             body.pos = [x, y, z]
             body.vel = [0.0, 0.0, 0.0]
             self.asteroids.append(body)
+
+        # Kuiper belt
+        self.kuiper_belt = []
+        for i in range(1500):
+            r = random.uniform(420.0, 500.0)
+            theta = random.uniform(0, 2 * math.pi)
+            x = r * math.cos(theta)
+            y = r * math.sin(theta)
+            z = random.uniform(-2.0, 2.0)
+            body = CelestialBody("Kuiper" + str(i), r, 1.0, 0.4, (180, 180, 180), parent=None)
+            body.mass = 5e11
+            body.pos = [x, y, z]
+            body.vel = [0.0, 0.0, 0.0]
+            self.kuiper_belt.append(body)
+
 
     def reset(self):
         self._initialize_bodies_and_moons()

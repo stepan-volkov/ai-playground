@@ -7,13 +7,15 @@ try:
 except ImportError:
     import SocketServer as socketserver
 import json
+import os
+from solar_system.textures import generate_all_textures
+
 import math
 
 # Allow reuse of address to avoid port binding errors in tests
 socketserver.TCPServer.allow_reuse_address = True
 
 # Factory to create a handler that holds a reference to the simulation
-
 def make_handler(simulation):
     class SolarSystemHandler(http_server.BaseHTTPRequestHandler):
         def __init__(self, request, client_address, server):
@@ -88,35 +90,21 @@ def make_handler(simulation):
                 self.end_headers()
 
         def render_html(self):
-            # Return the 3D viewer page.
-            return '''\
-<!DOCTYPE html>
-<html>
-<head>
-  <title>Solar System 3D Viewer</title>
-  <style>
-    body { margin:0; overflow:hidden; }
-    canvas { display:block; }
-  </style>
-</head>
-<body>
-  <canvas id="scene" width="800" height="600"></canvas>
-  
-  <script src="/solar-system/assets/viewer.js"></script>
-</body>
-</html>
-'''
-    
-
+            # Return the 3D viewer page by serving viewer.html
+            with open(os.path.join(os.path.dirname(__file__), 'solar-system', 'assets', 'viewer.html'), 'r') as f:
+                return f.read()
+            
         def get_state(self):
             return self.simulation.get_state()
 
     return SolarSystemHandler
 
-
 import os
 
 def start_server(simulation, host='0.0.0.0', port=8000):
+    # Generate textures on startup if not already present
+    generate_all_textures()
+
     # If running as non-root, bind to 8000 instead of 80 to avoid permissions issues
     if os.geteuid() != 0 and port == 80:
         port = 8000

@@ -1,7 +1,90 @@
 (function(){
-// Viewer with 3D perspective projection and planet textures
+// 3D Solar System Viewer using THREE.js
 const canvas = document.getElementById('scene');
-const ctx = canvas.getContext('2d');
+
+// Initialize THREE.js scene
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, canvas.width / canvas.height, 0.1, 10000);
+camera.position.z = 500;
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setClearColor(0x000000);
+renderer.setSize(canvas.width, canvas.height);
+
+// Lighting - Sun at center
+const ambientLight = new THREE.AmbientLight(0x404040); // Soft ambient light for night side
+scene.add(ambientLight);
+
+// Directional light for sun
+const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+sunLight.position.set(0, 0, 0);
+sunLight.castShadow = true;
+scene.add(sunLight);
+
+// Enable shadows
+renderer.shadowMap.enabled = true;
+
+// Function to create a 3D sphere with texture
+function createSphere(name, position, radius, texture, tilt = 0) {
+  // Create sphere geometry with high segments for smooth texture
+  const geometry = new THREE.SphereGeometry(radius, 64, 64);
+  
+  // Create material with texture
+  const material = new THREE.MeshStandardMaterial({
+    map: new THREE.CanvasTexture(texture),
+    roughness: 0.8,
+    metalness: 0.1
+  });
+  
+  // Create mesh
+  const sphere = new THREE.Mesh(geometry, material);
+  
+  // Position the sphere
+  sphere.position.set(position[0], position[1], position[2]);
+  
+  // Apply axial tilt by rotating around X axis
+  sphere.rotation.x = tilt * (Math.PI / 180);
+  
+  // Add to scene
+  scene.add(sphere);
+  
+  // Store rotation info for axial tilt
+  const body = {
+    name: name,
+    mesh: sphere,
+    position: position,
+    radius: radius,
+    texture: texture,
+    tilt: tilt,
+    rotation: 0
+  };
+  
+  celestialBodies.push(body);
+  
+  return body;
+}
+
+// Function to create ring system for Saturn and Uranus
+function createRings(planetName, position, innerRadius, outerRadius) {
+  const ringGeometry = ringGeometries[planetName];
+  
+  // Create ring material
+  const ringMaterial = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.7
+  });
+  
+  // Create ring mesh
+  const rings = new THREE.Mesh(ringGeometry, ringMaterial);
+  rings.position.set(position[0], position[1], position[2]);
+  
+  // Add to scene
+  scene.add(rings);
+  
+  return rings;
+}
 
 // Camera state
 let yaw = 0; // horizontal angle
@@ -97,7 +180,7 @@ body.appendChild(hintDiv);
 
 // --- End UI Elements ---
 
-// Load planet textures from local assets
+// Load planet textures and 3D models from local assets
 const textures = {};
 const textureNames = [
   'Sun', 'Mercury', 'Venus', 'Earth', 'Mars',
@@ -105,13 +188,36 @@ const textureNames = [
   'Moon', 'Phobos', 'Deimos', 'Io', 'Europa',
   'Ganymede', 'Callisto', 'Titan'
 ];
-const loadPromises = textureNames.map(name => {
+
+// Load textures
+const texturePromises = textureNames.map(name => {
   return new Promise(resolve => {
     const img = new Image();
     img.src = '/solar-system/assets/' + name.toLowerCase() + '.png';
     img.onload = () => { textures[name] = img; resolve(); };
     img.onerror = () => { textures[name] = null; resolve(); };
   });
+});
+
+// Load 3D models for rings (Saturn, Uranus)
+const ringGeometries = {};
+Promise.all([
+  texturePromises,
+  new Promise(resolve => {
+    // Saturn rings
+    const saturnRing = new THREE.TorusGeometry((250 + 300) / 2, (300 - 250) / 2, 32, 64);
+    saturnRing.rotateX(Math.PI / 4); // Tilt rings
+    ringGeometries['Saturn'] = saturnRing;
+    
+    // Uranus rings
+    const uranusRing = new THREE.TorusGeometry((180 + 220) / 2, (220 - 180) / 2, 32, 64);
+    uranusRing.rotateX(Math.PI * 1.2); // Tilt rings
+    ringGeometries['Uranus'] = uranusRing;
+    
+    resolve();
+  })
+]).then(() => {
+  animate();
 });
 
 // Prevent context menu on right-click
@@ -171,48 +277,150 @@ function project(pos, radius) {
   return {x: sx, y: sy, radius: sRadius};
 }
 
-let bodies = [];
+let celestialBodies = [];
+let rings = {};
+
 async function fetchState() {
   try {
     const res = await fetch('/solar-system/state');
     if (!res.ok) throw new Error('HTTP error ' + res.status);
-    bodies = await res.json();
+    
+    // Clear existing bodies
+    celestialBodies.forEach(body => scene.remove(body.mesh));
+    celestialBodies = [];
+    
+    // Remove existing rings
+    for (const planet in rings) {
+      if (rings[planet]) {
+        scene.remove(rings[planet]);
+        delete rings[planet];
+      }
+    }
+    
+    const data = await res.json();
+    
+    // Create 3D bodies for each celestial object
+    data.forEach(body => {
+      if (body.name === 'Telemetry') return; // Skip telemetry
+      
+      // Use the texture if available
+      const texture = textures[body.name] || null;
+      
+      // Create the 3D sphere
+      const sphere = createSphere(
+        body.name, 
+        [body.x, body.y, body.z], 
+        body.radius, 
+        texture, 
+        body.axial_tilt || 0 // Use axial tilt for rotation
+      );
+      
+      // Store additional body data (if available in the data)
+      sphere.orbital_period = body.orbital_period || 1;
+      sphere.rotation_period = body.rotation_period || sphere.orbital_period;
+      sphere.rotation_angle = body.rotation_angle || 0;
+      
+      // Add rings for Saturn and Uranus
+      if (body.name === "Saturn" || body.name === "Uranus") {
+        const innerRadius = body.radius * 1.2;
+        const outerRadius = body.radius * 1.8;
+        rings[body.name] = createRings(body.name, [body.x, body.y, body.z], innerRadius, outerRadius);
+      }
+    });
+    
   } catch (e) {
+    console.error('Error fetching state:', e);
     // Silently ignore fetch errors to avoid console errors
   }
 }
 
-function draw() {
-  ctx.fillStyle = 'black';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  bodies.forEach(body => {
-    const p = project([body.x, body.y, body.z], body.radius);
-    if (!p) return;
-    const img = textures[body.name];
-    if (img) {
-      const size = p.radius * 2;
-      ctx.drawImage(img, p.x - p.radius, p.y - p.radius, size, size);
-    } else {
-      ctx.fillStyle = '#777';
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, 2 * Math.PI);
-      ctx.fill();
+function updateCamera() {
+  // Update camera position based on yaw, pitch, and distance
+  camera.position.x = Math.sin(yaw) * Math.cos(pitch) * distance;
+  camera.position.y = Math.sin(pitch) * distance;
+  camera.position.z = Math.cos(yaw) * Math.cos(pitch) * distance;
+  
+  // Look at the center of the scene
+  camera.lookAt(0, 0, 0);
+}
+
+// Animation variables for axial rotation
+let lastTime = Date.now();
+
+function animate() {
+  requestAnimationFrame(animate);
+  
+  const now = Date.now();
+  const deltaTime = now - lastTime;
+  lastTime = now;
+  
+  if (now - lastFetchTime > 200) {
+    fetchState();
+    lastFetchTime = now;
+  }
+  
+  // Update camera
+  updateCamera();
+  
+  // Update axial rotation for all bodies
+  celestialBodies.forEach(body => {
+    if (body.rotation_period) {
+      const rotationSpeed = 2 * Math.PI / (body.rotation_period * 60); // Convert days to seconds
+      body.rotation += rotationSpeed * deltaTime / 1000; // Normalize to milliseconds
+      
+      // Apply rotation around the polar axis (Y axis)
+      body.mesh.rotation.y = body.rotation;
     }
   });
+  
+  // Render the scene
+  renderer.render(scene, camera);
 }
 
 let lastFetchTime = 0;
 function animate() {
   requestAnimationFrame(animate);
+  
   const now = Date.now();
   if (now - lastFetchTime > 200) {
     fetchState();
     lastFetchTime = now;
   }
-  draw();
+  
+  // Update camera
+  updateCamera();
+  
+  // Update axial rotation for all bodies
+  celestialBodies.forEach(body => {
+    if (body.rotation_period) {
+      const rotationSpeed = 2 * Math.PI / (body.rotation_period * 60); // Convert days to seconds
+      body.rotation += rotationSpeed * (now - lastFetchTime) / 1000; // Normalize to milliseconds
+      
+      // Apply rotation around the polar axis (Y axis)
+      body.mesh.rotation.y = body.rotation;
+    }
+  });
+  
+  // Render the scene
+  renderer.render(scene, camera);
 }
 
-Promise.all(loadPromises).then(() => {
+Promise.all([
+  texturePromises,
+  new Promise(resolve => {
+    // Saturn rings
+    const saturnRing = new THREE.RingBufferGeometry(250, 300, 32, 64, Math.PI * 1.8);
+    saturnRing.rotateX(Math.PI / 4); // Tilt rings
+    ringGeometries['Saturn'] = saturnRing;
+    
+    // Uranus rings
+    const uranusRing = new THREE.RingBufferGeometry(180, 220, 32, 64, Math.PI * 2);
+    uranusRing.rotateX(Math.PI * 1.2); // Tilt rings
+    ringGeometries['Uranus'] = uranusRing;
+    
+    resolve();
+  })
+]).then(() => {
   animate();
 });
 })();
