@@ -1,35 +1,48 @@
-# Ignore Python virtual environment
+# Python environments
+.venv/
+venv/
+env/
+
+# Python caches and build artifacts
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
 
-# Ignore OS generated files
-.DS_Store
-.*.swp
+# Coverage and test reports
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+test-results/
+playwright-report/
 
-# Ignore IDE files
+# Generated simulation data
+solar_system/texture_cache/
+
+# JavaScript dependencies and build caches
+node_modules/
+.parcel-cache/
+.vite/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Editor and OS files
 .idea/
 .vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
 
-# Ignore environment files
-.env
-.env.local
-
-# Ignore logs
+# Logs
 *.log
 
-# Ignore compiled Python
-*.so
-
-# Ignore OS generated files
-.DS_Store
-
-# Ignore node_modules
-node_modules/
-
-# Ignore test helper files
-
-tests/test_dummy.py
-
-tests/test_sim_3d.py
+# Ignoring files does not remove already-tracked files from Git.
