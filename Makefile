@@ -1,24 +1,51 @@
-# Makefile for Solar System simulation
+# Makefile for AI Playground
+# Provides portable, documented commands for the project
 
-.PHONY: install run solar-simulation test coverage
+.PHONY: install test run solar-system end-to-end
 
 # Install dependencies
 install:
-	cd solar_system && venv/bin/pip install -r ../requirements.txt
+	pip install -r requirements.txt
 
-# Run the simulation
-run: solar-simulation
-
-solar-simulation:
-	cd solar_system && venv/bin/python backend.py
-
-# Run tests with coverage
+# Run all tests (excluding end-to-end tests)
 test:
-	cd solar_system && venv/bin/pytest ../tests/test_backend_new.py
-	cd solar_system && venv/bin/pytest ../tests/test_backend_full.py --cov=backend --cov-report=term-missing
-	cd solar_system && venv/bin/pytest ../tests/e2e_verify_simple.py
+	pytest tests/ --ignore=tests/end_to_end/
 
-# Run tests with detailed coverage report
-coverage:
-	cd solar_system && venv/bin/coverage run -m pytest ../tests/test_backend_full.py
-	cd solar_system && venv/bin/coverage report -m
+# Run solar system unit and integration tests
+test solar-system:
+	pytest tests/solar_system/
+
+# Run end-to-end tests
+test end-to-end:
+	pytest tests/end_to_end/
+
+# Run solar system end-to-end tests
+test end-to-end solar-system:
+	pytest tests/end_to_end/test_e2e.py
+
+# Start the shared server
+run:
+	cd server && python app.py
+
+# Start the shared server with solar system simulation
+run solar-system:
+	cd server && python app.py
+
+# Generate textures for solar system
+generate-textures:
+	python -m simulations.solar_system.backend.textures
+
+# Lint code
+lint:
+	flake8 server/ simulations/ tests/
+
+# Format code
+format:
+	black server/ simulations/ tests/
+
+# Check imports
+check-imports:
+	isort --check-only server/ simulations/ tests/
+
+# Full check (lint + imports)
+check: lint check-imports
