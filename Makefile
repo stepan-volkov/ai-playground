@@ -5,19 +5,19 @@
 
 # Install dependencies
 install:
-	pip install -r requirements.txt
+	python3 -m pip install -r requirements.txt
 
 # Run all tests (excluding end-to-end tests)
 test:
-	pytest tests/ --ignore=tests/end_to_end/ -v
+	python3 -m pytest tests/ --ignore=tests/end_to_end/ -v
 
 # Run solar system unit and integration tests
 test solar-system:
-	pytest tests/solar_system/ -v
+	python3 -m pytest tests/solar_system/ -v
 
 # Run end-to-end tests
 test end-to-end:
-	pytest tests/end_to_end/ -v
+	python3 -m pytest tests/end_to_end/ -v
 
 # Run solar system end-to-end tests
 test end-to-end solar-system:
@@ -25,15 +25,15 @@ test end-to-end solar-system:
 
 # Start the shared server
 run:
-	cd server && python app.py
+	cd server && python3 app.py
 
 # Start the shared server with solar system simulation
 run solar-system:
-	cd server && python app.py
+	cd server && python3 app.py
 
 # Generate textures for solar system
 generate-textures:
-	python -m simulations.solar_system.backend.textures
+	python3 -m simulations.solar_system.backend.textures
 
 # Lint code
 lint:
