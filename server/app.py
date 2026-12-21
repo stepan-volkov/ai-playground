@@ -36,7 +36,7 @@ def register_simulation_routes(simulation_name, blueprint):
         simulation_name: Name of the simulation (e.g., 'solar-system')
         blueprint: Flask blueprint with routes to register
     """
-    app.register_blueprint(blueprint, url_prefix=f'/{simulation_name}')
+    app.register_blueprint(blueprint, url_prefix='/%s' % simulation_name)
 
 
 if __name__ == '__main__':
