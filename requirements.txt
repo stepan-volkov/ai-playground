@@ -1,3 +1,10 @@
 pygame
 noise
 pytest
+# Solar system simulation dependencies
+numpy>=1.24.0
+Pillow>=10.0.0
+Flask>=3.0.0
+requests>=2.31.0
+playwright>=1.40.0
+waitress>=3.0.0

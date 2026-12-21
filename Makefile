@@ -1,30 +1,24 @@
 # Makefile for Solar System simulation
 
-.PHONY: install run solar-simulation test
+.PHONY: install run solar-simulation test coverage
 
 # Install dependencies
 install:
-	python -m venv venv
-	venv/bin/pip install -r requirements.txt
+	cd solar_system && venv/bin/pip install -r ../requirements.txt
 
 # Run the simulation
 run: solar-simulation
 
-solar-simulation: main.py
-	venv/bin/python main.py
+solar-simulation:
+	cd solar_system && venv/bin/python backend.py
 
-# Run tests
+# Run tests with coverage
 test:
-	venv/bin/pytest tests/
+	cd solar_system && venv/bin/pytest ../tests/test_backend_new.py
+	cd solar_system && venv/bin/pytest ../tests/test_backend_full.py --cov=backend --cov-report=term-missing
+	cd solar_system && venv/bin/pytest ../tests/e2e_verify_simple.py
 
-# Docker build and run
-
-docker-build:
-	@echo Building Docker image...
-	docker build -t solar-system-simulator .
-
-
-docker-run:
-	@echo Running Docker container...
-	docker run --rm -p 80:80 solar-system-simulator
-
+# Run tests with detailed coverage report
+coverage:
+	cd solar_system && venv/bin/coverage run -m pytest ../tests/test_backend_full.py
+	cd solar_system && venv/bin/coverage report -m
