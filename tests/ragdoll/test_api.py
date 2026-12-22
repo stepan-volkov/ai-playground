@@ -11,8 +11,7 @@ import sys
 import time
 
 import pytest
-import requests
-
+import http_client
 from simulations.ragdoll.backend.models import (
     BONES,
     NODE_RADII,
@@ -55,12 +54,12 @@ class _Server:
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
-                resp = requests.get(
+                resp = http_client.get(
                     f'{self.base_url}/ragdoll/state', timeout=2.0
                 )
                 if resp.status_code == 200:
                     return True
-            except requests.RequestException:
+            except http_client.RequestException:
                 pass
             if self.proc.poll() is not None:
                 raise RuntimeError('Server process exited before readiness')
@@ -99,7 +98,7 @@ def server(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def reset_state(server):
     """Discard any state mutated by prior tests."""
-    requests.post(
+    http_client.post(
         f'{server.base_url}/ragdoll/control',
         json={'action': 'reset'},
         timeout=10.0,
@@ -108,13 +107,13 @@ def reset_state(server):
 
 
 def _get(server, path, **kwargs):
-    return requests.get(
+    return http_client.get(
         f'{server.base_url}/ragdoll{path}', timeout=10.0, **kwargs
     )
 
 
 def _post(server, payload, **kwargs):
-    return requests.post(
+    return http_client.post(
         f'{server.base_url}/ragdoll/control',
         json=payload,
         timeout=10.0,
@@ -174,7 +173,7 @@ class TestState:
         assert t2 > t1
 
     def test_solar_system_unaffected(self, server):
-        resp = requests.get(
+        resp = http_client.get(
             f'{server.base_url}/solar-system/state', timeout=10.0
         )
         assert resp.status_code == 200
@@ -262,7 +261,7 @@ class TestControl:
         assert resp.status_code == 400
 
     def test_speed_nan_rejected(self, server):
-        resp = requests.post(
+        resp = http_client.post(
             f'{server.base_url}/ragdoll/control',
             data='{"action": "speed", "speed": NaN}',
             headers={'Content-Type': 'application/json'},
