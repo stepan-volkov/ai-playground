@@ -1,4 +1,4 @@
-"""HTTP integration tests for the V2 ragdoll endpoints.
+"""HTTP integration tests for the V3a ragdoll endpoints.
 
 Boots the shared server in light mode on an ephemeral port (SOLAR_LIGHT_TEST=1)
 and verifies /ragdoll endpoints work side by side with /solar-system.
@@ -19,31 +19,32 @@ from simulations.ragdoll.backend.models import (
 )
 
 REPO_ROOT = os.path.dirname(
-    os.path.dirname(
-        os.path.dirname(os.path.abspath(__file__))
-    )
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-
-ARENA_NAMES = ['staircase-ramp', 'wall-gauntlet', 'pendulum-course']
 
 
 def _ephemeral_port():
     with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
+        sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
 
 
 class _Server:
     def __init__(self, tmp_path):
         self.port = _ephemeral_port()
-        self.base_url = f'http://127.0.0.1:{self.port}'
+        self.base_url = f"http://127.0.0.1:{self.port}"
         env = dict(os.environ)
-        env['SOLAR_LIGHT_TEST'] = '1'
-        env['SOLAR_LIGHT_CACHE_DIR'] = str(tmp_path)
+        env["SOLAR_LIGHT_TEST"] = "1"
+        env["SOLAR_LIGHT_CACHE_DIR"] = str(tmp_path)
         self.proc = subprocess.Popen(
             [
-                sys.executable, '-m', 'server.app', '--host', '127.0.0.1',
-                '--port', str(self.port),
+                sys.executable,
+                "-m",
+                "server.app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(self.port),
             ],
             cwd=REPO_ROOT,
             env=env,
@@ -57,16 +58,16 @@ class _Server:
         while time.time() < deadline:
             try:
                 resp = http_client.get(
-                    f'{self.base_url}/ragdoll/state', timeout=2.0
+                    f"{self.base_url}/ragdoll/state", timeout=2.0
                 )
                 if resp.status_code == 200:
                     return True
             except http_client.RequestException:
                 pass
             if self.proc.poll() is not None:
-                raise RuntimeError('Server process exited before readiness')
+                raise RuntimeError("Server process exited before readiness")
             time.sleep(0.25)
-        raise TimeoutError('Server did not become ready')
+        raise TimeoutError("Server did not become ready")
 
     def stop(self):
         if self.proc.poll() is None:
@@ -78,19 +79,21 @@ class _Server:
                 self.proc.wait(timeout=5.0)
         returncode = self.proc.poll()
         try:
-            output = self.proc.stdout.read() if self.proc.stdout else ''
+            output = self.proc.stdout.read() if self.proc.stdout else ""
         except Exception:
-            output = ''
+            output = ""
         assert returncode is not None
-        assert returncode in (0, -15, -9), (
-            f'Unexpected server exit code {returncode}: {output}'
-        )
+        assert returncode in (
+            0,
+            -15,
+            -9,
+        ), f"Unexpected server exit code {returncode}: {output}"
         return output
 
 
-@pytest.fixture(scope='module')
+@pytest.fixture(scope="module")
 def server(tmp_path_factory):
-    tmp = tmp_path_factory.mktemp('ragdoll_api_cache')
+    tmp = tmp_path_factory.mktemp("ragdoll_api_cache")
     srv = _Server(tmp)
     srv.wait_ready()
     yield srv
@@ -101,8 +104,8 @@ def server(tmp_path_factory):
 def reset_state(server):
     """Discard any state mutated by prior tests."""
     http_client.post(
-        f'{server.base_url}/ragdoll/control',
-        json={'action': 'reset'},
+        f"{server.base_url}/ragdoll/control",
+        json={"action": "reset"},
         timeout=10.0,
     )
     yield
@@ -110,13 +113,13 @@ def reset_state(server):
 
 def _get(server, path, **kwargs):
     return http_client.get(
-        f'{server.base_url}/ragdoll{path}', timeout=10.0, **kwargs
+        f"{server.base_url}/ragdoll{path}", timeout=10.0, **kwargs
     )
 
 
 def _post(server, payload, **kwargs):
     return http_client.post(
-        f'{server.base_url}/ragdoll/control',
+        f"{server.base_url}/ragdoll/control",
         json=payload,
         timeout=10.0,
         **kwargs,
@@ -124,258 +127,307 @@ def _post(server, payload, **kwargs):
 
 
 def _state(server):
-    return _get(server, '/state').json()
+    return _get(server, "/state").json()
 
 
 class TestIndexAndFrontend:
     def test_index_page_served(self, server):
-        resp = _get(server, '/')
+        resp = _get(server, "/")
         assert resp.status_code == 200
-        assert 'text/html' in resp.headers.get('Content-Type', '')
-        assert '<canvas id="view"' in resp.text
-        assert 'id="hud"' in resp.text
+        assert "text/html" in resp.headers.get("Content-Type", "")
+        assert '<canvas id="webgl"' in resp.text
+        assert 'id="controls"' in resp.text
+        assert 'id="fps"' in resp.text
 
     def test_frontend_js_served(self, server):
-        resp = _get(server, '/frontend/src/index.js')
+        resp = _get(server, "/frontend/src/index.js")
         assert resp.status_code == 200
-        assert '/ragdoll/state' in resp.text
+        assert "/ragdoll/state" in resp.text
 
     def test_frontend_served_assets_and_controls(self, server):
-        resp = _get(server, '/')
-        assert 'id="arena-select"' in resp.text
-        assert 'id="helmet-toggle"' in resp.text
-        assert 'id="damage-card"' in resp.text
+        resp = _get(server, "/")
+        assert 'id="slider-pitch"' in resp.text
+        assert 'id="slider-yaw"' in resp.text
+        assert 'id="slider-power"' in resp.text
+        assert 'id="slider-spin"' in resp.text
+        assert 'id="launch-btn"' in resp.text
+        assert 'id="reset-cam-btn"' in resp.text
 
 
 class TestState:
     def test_state_schema(self, server):
         data = _state(server)
         for key in (
-            'sim_time', 'paused', 'speed', 'launched', 'settled', 'helmet',
-            'arena', 'preset', 'preview', 'ground_y', 'launcher',
-            'nodes', 'bonds', 'segments', 'obstacles', 'damage',
-            'damage_report', 'stats', 'telemetry',
+            "sim_time",
+            "paused",
+            "speed",
+            "launched",
+            "settled",
+            "arena",
+            "preset",
+            "preview",
+            "ground_y",
+            "launcher",
+            "nodes",
+            "bonds",
+            "segments",
+            "damage_report",
+            "telemetry",
         ):
             assert key in data
-        assert data['paused'] is False
-        assert data['speed'] == 1.0
-        assert data['launched'] is False
-        assert data['helmet'] is True
-        assert data['ground_y'] == 0.0
-        assert set(data['preset']) == {'angle_deg', 'power_mps', 'spin_rads'}
-        assert data['arena']['name'] == 'staircase-ramp'
-        assert data['arena']['label']
-        assert 'counts' in data['arena']
-        assert set(data['arena']['counts']) == {'obbs', 'spinners', 'props', 'walls'}
-        assert len(data['nodes']) == 19
-        assert len(data['bonds']) == len(BONES)
-        assert len(data['segments']) == len(BONES)
-        node_names = {n['name'] for n in data['nodes']}
+        assert data["paused"] is False
+        assert data["speed"] == 1.0
+        assert data["launched"] is False
+        assert data["ground_y"] == 0.0
+        assert set(data["preset"]) == {
+            "angle_deg",
+            "yaw_deg",
+            "power_mps",
+            "spin_rads",
+        }
+        assert data["arena"]["name"] == "basic"
+        assert "colliders" in data["arena"]
+        assert data["arena"]["colliders"] >= 1
+        assert len(data["nodes"]) == 19
+        assert len(data["bonds"]) == len(BONES)
+        assert len(data["segments"]) == len(BONES)
+        node_names = {n["name"] for n in data["nodes"]}
         assert node_names == set(NODE_RADII)
-        for node in data['nodes']:
-            assert isinstance(node['x'], float)
-            assert isinstance(node['y'], float)
-            assert node['y'] >= node['r']
-        assert data['preview']  # not launched yet: preview arc present
-        assert data['telemetry']['height'] >= 0.0
+        for node in data["nodes"]:
+            for key in (
+                "x",
+                "y",
+                "z",
+                "vx",
+                "vy",
+                "vz",
+                "r",
+                "qx",
+                "qy",
+                "qz",
+                "qw",
+            ):
+                assert isinstance(node[key], float)
+            assert node["y"] >= node["r"]
+        assert data["preview"]
+        assert data["telemetry"]["max_height"] >= 0.0
+        assert data["telemetry"]["settled"] is False
 
     def test_damage_report_present_and_complete(self, server):
         data = _state(server)
-        report = data['damage_report']
+        report = data["damage_report"]
         for key in (
-            'total_score', 'peak_g', 'distance', 'obstacles_smashed',
-            'settled', 'launched', 'per_limb', 'conditions',
+            "hits",
+            "total_impact_speed",
+            "peak_impact_speed",
+            "per_zone",
         ):
             assert key in report
-        assert report['launched'] is False
-        assert report['settled'] is False
-        assert report['total_score'] == 0.0
-        assert len(report['per_limb']) == 7
-        assert len(report['conditions']) == 7
+        assert report["hits"] == 0
+        assert report["total_impact_speed"] == 0.0
+        assert report["peak_impact_speed"] == 0.0
 
     def test_state_advances_over_time(self, server):
-        _post(server, {'action': 'launch'})
-        t1 = _state(server)['sim_time']
+        _post(server, {"action": "launch"})
+        t1 = _state(server)["sim_time"]
         time.sleep(1.25)
-        t2 = _state(server)['sim_time']
+        t2 = _state(server)["sim_time"]
         assert t2 > t1
 
     def test_solar_system_unaffected(self, server):
         resp = http_client.get(
-            f'{server.base_url}/solar-system/state', timeout=10.0
+            f"{server.base_url}/solar-system/state", timeout=10.0
         )
         assert resp.status_code == 200
         data = resp.json()
-        assert 'planets' in data
-        assert 'earth' in data['planets']
+        assert "planets" in data
+        assert "earth" in data["planets"]
+
+
+class TestAssets:
+    def test_arena_glb_served_and_valid(self, server):
+        resp = _get(server, "/assets/arena_basic.glb")
+        assert resp.status_code == 200
+        assert resp.content[:4] == b"glTF"
+
+    def test_ragdoll_glb_served_and_valid(self, server):
+        resp = _get(server, "/assets/ragdoll_basic.glb")
+        assert resp.status_code == 200
+        assert resp.content[:4] == b"glTF"
+
+    def test_manifest_served_and_valid(self, server):
+        resp = _get(server, "/assets/ragdoll_manifest.json")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["version"] == "3.0.0"
+        assert len(data["limbs"]) == 19
+
+    def test_limb_glb_served(self, server):
+        resp = _get(server, "/assets/ragdoll_limbs/head.glb")
+        assert resp.status_code == 200
+        assert resp.content[:4] == b"glTF"
+
+    def test_traversal_rejected(self, server):
+        resp = _get(server, "/assets/..%2F..%2Ftracked-file.glb")
+        assert resp.status_code in (400, 404)
 
 
 class TestControl:
     def test_set_preset_accepted(self, server):
-        resp = _post(server, {
-            'action': 'set_preset',
-            'angle_deg': 55.0,
-            'power_mps': 22.0,
-            'spin_rads': 2.5,
-        })
+        resp = _post(
+            server,
+            {
+                "action": "set_preset",
+                "angle_deg": 55.0,
+                "yaw_deg": 10.0,
+                "power_mps": 22.0,
+                "spin_rads": 2.5,
+            },
+        )
         assert resp.status_code == 200
-        assert resp.json()['preset'] == {
-            'angle_deg': 55.0,
-            'power_mps': 22.0,
-            'spin_rads': 2.5,
+        assert resp.json()["preset"] == {
+            "angle_deg": 55.0,
+            "yaw_deg": 10.0,
+            "power_mps": 22.0,
+            "spin_rads": 2.5,
         }
 
-    def test_set_preset_out_of_range_rejected(self, server):
-        resp = _post(server, {
-            'action': 'set_preset',
-            'angle_deg': 85.0,
-            'power_mps': 22.0,
-            'spin_rads': 0.0,
-        })
-        assert resp.status_code == 400
-        resp = _post(server, {
-            'action': 'set_preset',
-            'angle_deg': 45.0,
-            'power_mps': 4.0,
-            'spin_rads': 0.0,
-        })
-        assert resp.status_code == 400
-
-    def test_set_arena_rejected_unknown_name(self, server):
-        resp = _post(server, {'action': 'set_arena', 'name': 'nope'})
-        assert resp.status_code == 400
-
-    def test_set_arena_rejected_non_string(self, server):
-        resp = _post(server, {'action': 'set_arena', 'name': 42})
-        assert resp.status_code == 400
-
-    def test_set_helmet_rejects_non_bool(self, server):
-        resp = _post(server, {'action': 'set_helmet', 'helmet': 'yes'})
-        assert resp.status_code == 400
-        resp = _post(server, {'action': 'set_helmet', 'helmet': True})
+    def test_set_preset_out_of_range_clamped(self, server):
+        resp = _post(
+            server,
+            {
+                "action": "set_preset",
+                "angle_deg": 85.0,
+                "yaw_deg": 60.0,
+                "power_mps": 45.0,
+                "spin_rads": 9.0,
+            },
+        )
         assert resp.status_code == 200
-        assert resp.json()['helmet'] is True
+        preset = resp.json()["preset"]
+        assert preset["angle_deg"] == 80.0
+        assert preset["yaw_deg"] == 45.0
+        assert preset["power_mps"] == 40.0
+        assert preset["spin_rads"] == 8.0
 
-    def test_arena_switch_resets_state_and_damage(self, server):
-        _post(server, {'action': 'launch'})
-        time.sleep(0.4)
-        resp = _post(server, {'action': 'set_arena', 'name': 'wall-gauntlet'})
-        assert resp.status_code == 200
-        assert resp.json()['arena'] == 'wall-gauntlet'
-        data = _state(server)
-        assert data['sim_time'] == 0.0
-        assert data['launched'] is False
-        assert data['sim_time'] == 0.0
-        assert data['arena']['name'] == 'wall-gauntlet'
-        assert data['arena']['counts']['walls'] == 3
-        assert data['arena']['counts']['props'] == 1
-        assert data['arena']['counts']['obbs'] == 1
-        assert data['damage_report']['total_score'] == 0.0
-        for node in data['nodes']:
-            assert data['damage'][node['name']]['impulse'] == 0.0
-        _post(server, {'action': 'set_arena', 'name': 'staircase-ramp'})
+    def test_set_preset_non_numeric_rejected(self, server):
+        resp = _post(server, {"action": "set_preset", "angle_deg": "forty"})
+        assert resp.status_code == 400
 
     def test_launch_then_state_records_it(self, server):
-        resp = _post(server, {'action': 'launch'})
+        resp = _post(server, {"action": "launch"})
         assert resp.status_code == 200
-        assert resp.json()['launched'] is True
+        assert resp.json()["launched"] is True
         time.sleep(0.4)
         data = _state(server)
-        assert data['launched'] is True
-        assert data['preview'] == []
-        assert data['telemetry']['max_height'] > 0.0
+        assert data["launched"] is True
+        assert data["preview"] == []
 
     def test_launch_honors_preset_override_in_payload(self, server):
-        resp = _post(server, {
-            'action': 'launch',
-            'angle_deg': 55.0,
-            'power_mps': 30.0,
-            'spin_rads': 3.0,
-        })
+        resp = _post(
+            server,
+            {
+                "action": "launch",
+                "angle_deg": 55.0,
+                "yaw_deg": 15.0,
+                "power_mps": 30.0,
+                "spin_rads": 3.0,
+            },
+        )
         assert resp.status_code == 200
-        assert resp.json()['preset'] == {
-            'angle_deg': 55.0,
-            'power_mps': 30.0,
-            'spin_rads': 3.0,
+        assert resp.json()["preset"] == {
+            "angle_deg": 55.0,
+            "yaw_deg": 15.0,
+            "power_mps": 30.0,
+            "spin_rads": 3.0,
         }
         data = _state(server)
-        assert data['preset'] == {
-            'angle_deg': 55.0,
-            'power_mps': 30.0,
-            'spin_rads': 3.0,
+        assert data["preset"] == {
+            "angle_deg": 55.0,
+            "yaw_deg": 15.0,
+            "power_mps": 30.0,
+            "spin_rads": 3.0,
         }
-        assert data['launched'] is True
+        assert data["launched"] is True
 
-    def test_launch_with_invalid_preset_rejected(self, server):
-        resp = _post(server, {
-            'action': 'launch',
-            'angle_deg': 120.0,
-        })
-        assert resp.status_code == 400
+    def test_double_launch_returns_false(self, server):
+        assert _post(server, {"action": "launch"}).json()["launched"] is True
+        resp = _post(server, {"action": "launch"})
+        assert resp.status_code == 200
+        assert resp.json()["launched"] is False
 
     def test_pause_resume_round_trip(self, server):
-        _post(server, {'action': 'launch'})
-        resp = _post(server, {'action': 'pause'})
+        _post(server, {"action": "launch"})
+        resp = _post(server, {"action": "pause"})
         assert resp.status_code == 200
-        assert resp.json() == {'paused': True}
-        resp = _post(server, {'action': 'resume'})
+        assert resp.json() == {"paused": True}
+        resp = _post(server, {"action": "resume"})
         assert resp.status_code == 200
-        assert resp.json() == {'paused': False}
+        assert resp.json() == {"paused": False}
 
     def test_paused_freezes_positions(self, server):
-        _post(server, {'action': 'launch'})
+        _post(server, {"action": "launch"})
         time.sleep(0.3)
-        _post(server, {'action': 'pause'})
+        _post(server, {"action": "pause"})
         first = _state(server)
         time.sleep(0.4)
         second = _state(server)
-        assert first['nodes'] == second['nodes']
-        assert first['telemetry']['cm_x'] == second['telemetry']['cm_x']
-        assert first['telemetry']['cm_y'] == second['telemetry']['cm_y']
-        _post(server, {'action': 'resume'})
+        assert first["nodes"] == second["nodes"]
+        assert (
+            first["telemetry"]["center_of_mass_x"]
+            == second["telemetry"]["center_of_mass_x"]
+        )
+        assert (
+            first["telemetry"]["center_of_mass_y"]
+            == second["telemetry"]["center_of_mass_y"]
+        )
+        _post(server, {"action": "resume"})
         time.sleep(0.3)
         third = _state(server)
-        assert third['nodes'] != first['nodes']
+        assert third["nodes"] != first["nodes"]
 
     def test_speed_update_and_bounds(self, server):
-        resp = _post(server, {'action': 'speed', 'speed': 1.5})
+        resp = _post(server, {"action": "speed", "speed": 1.5})
         assert resp.status_code == 200
-        assert resp.json()['speed'] == 1.5
-        resp = _post(server, {'action': 'speed', 'speed': 2.5})
+        assert resp.json()["speed"] == 1.5
+        resp = _post(server, {"action": "speed", "speed": 0.25})
+        assert resp.status_code == 200
+        resp = _post(server, {"action": "speed", "speed": 2.5})
         assert resp.status_code == 400
-        resp = _post(server, {'action': 'speed', 'speed': 0.1})
+        resp = _post(server, {"action": "speed", "speed": 0.1})
         assert resp.status_code == 400
 
     def test_speed_invalid_string_rejected(self, server):
-        resp = _post(server, {'action': 'speed', 'speed': 'fast'})
+        resp = _post(server, {"action": "speed", "speed": "fast"})
         assert resp.status_code == 400
 
     def test_speed_nan_rejected(self, server):
         resp = http_client.post(
-            f'{server.base_url}/ragdoll/control',
+            f"{server.base_url}/ragdoll/control",
             data='{"action": "speed", "speed": NaN}',
-            headers={'Content-Type': 'application/json'},
+            headers={"Content-Type": "application/json"},
             timeout=10.0,
         )
         assert resp.status_code == 400
 
     def test_reset_restores_initial_state(self, server):
-        _post(server, {'action': 'launch'})
+        _post(server, {"action": "launch"})
         time.sleep(1.0)
-        resp = _post(server, {'action': 'reset'})
+        resp = _post(server, {"action": "reset"})
         assert resp.status_code == 200
-        assert resp.json() == {'sim_time': 0.0, 'speed': 1.0, 'paused': False}
+        assert resp.json() == {"sim_time": 0.0, "speed": 1.0, "paused": False}
         data = _state(server)
-        assert data['launched'] is False
-        assert data['sim_time'] == 0.0
-        assert data['speed'] == 1.0
-        assert data['paused'] is False
-        assert data['preview']
+        assert data["launched"] is False
+        assert data["sim_time"] == 0.0
+        assert data["speed"] == 1.0
+        assert data["paused"] is False
+        assert data["preview"]
         spawn = spawn_positions()
-        for node in data['nodes']:
-            assert node['x'] == pytest.approx(spawn[node['name']][0], abs=1e-6)
-            assert node['y'] == pytest.approx(spawn[node['name']][1], abs=1e-6)
+        for node in data["nodes"]:
+            assert node["x"] == pytest.approx(spawn[node["name"]][0], abs=1e-6)
+            assert node["y"] == pytest.approx(spawn[node["name"]][1], abs=1e-6)
+            assert node["z"] == pytest.approx(spawn[node["name"]][2], abs=1e-6)
 
     def test_unknown_action_rejected(self, server):
-        resp = _post(server, {'action': 'explode'})
+        resp = _post(server, {"action": "explode"})
         assert resp.status_code == 400

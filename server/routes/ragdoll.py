@@ -10,7 +10,6 @@ import threading
 
 from flask import Blueprint, jsonify, request, send_from_directory
 
-from simulations.ragdoll.backend.arenas import get_arena_names
 from simulations.ragdoll.backend.simulation import (
     MAX_SPEED,
     MIN_SPEED,
@@ -25,9 +24,9 @@ _simulation_started = False
 
 ragdoll_bp = Blueprint('ragdoll', __name__, url_prefix='/ragdoll')
 
-_FRONTEND_DIR = os.path.join(
-    os.path.dirname(__file__), '..', '..', 'simulations', 'ragdoll', 'frontend'
-)
+_ROOT = os.path.join(os.path.dirname(__file__), '..', '..')
+_FRONTEND_DIR = os.path.join(_ROOT, 'simulations', 'ragdoll', 'frontend')
+_ASSETS_DIR = os.path.join(_ROOT, 'simulations', 'ragdoll', 'backend', 'assets')
 
 
 @ragdoll_bp.route('/')
@@ -49,6 +48,16 @@ def serve_frontend_file(filename):
     return send_from_directory(_FRONTEND_DIR, filename)
 
 
+@ragdoll_bp.route('/assets/<path:filename>')
+def serve_asset_file(filename):
+    """Serve generated .glb assets and the ragdoll manifest."""
+    from simulations.ragdoll.backend.assets import ensure_assets
+    ensure_assets()
+    if os.path.basename(filename) != filename and not filename.startswith('ragdoll_limbs/'):
+        return jsonify({'error': 'Invalid asset path'}), 400
+    return send_from_directory(_ASSETS_DIR, filename)
+
+
 def init_simulation():
     """Start the background physics loop. Idempotent."""
     global _simulation_started
@@ -64,7 +73,7 @@ def init_simulation():
 
 @ragdoll_bp.route('/control', methods=['POST'])
 def control():
-    """Handle user actions: presets, arena, helmet, launch, pause, speed, reset."""
+    """Handle user actions: presets, launch, pause, speed, reset."""
     data = request.get_json(silent=True) or {}
     action = data.get('action')
 
@@ -77,41 +86,16 @@ def control():
             ragdoll_sim.set_preset(preset)
         return jsonify({'preset': ragdoll_sim.preset})
 
-    if action == 'set_arena':
-        name = data.get('name')
-        if not isinstance(name, str):
-            return jsonify({'error': 'set_arena requires a string "name"'}), 400
-        with state_lock:
-            try:
-                ragdoll_sim.set_arena(name)
-            except ValueError as exc:
-                return jsonify({'error': str(exc)}), 400
-            ragdoll_state['sim_time'] = 0.0
-            ragdoll_state['paused'] = False
-            ragdoll_state['speed'] = 1.0
-        return jsonify({
-            'arena': ragdoll_sim.arena_name,
-            'label': ragdoll_sim.physics.arena['label'],
-        })
-
-    if action == 'set_helmet':
-        helmet = data.get('helmet')
-        if not isinstance(helmet, bool):
-            return jsonify({'error': 'set_helmet requires a boolean "helmet"'}), 400
-        with state_lock:
-            ragdoll_sim.set_helmet(helmet)
-        return jsonify({'helmet': ragdoll_sim.helmet})
-
     if action == 'launch':
         with state_lock:
-            if any(k in data for k in ('angle_deg', 'power_mps', 'spin_rads')):
+            if any(k in data for k in ('angle_deg', 'yaw_deg', 'power_mps', 'spin_rads')):
                 try:
                     merged = {**ragdoll_sim.preset, **data}
                     ragdoll_sim.set_preset(clamp_preset(merged))
                 except ValueError as exc:
                     return jsonify({'error': str(exc)}), 400
-            preset = ragdoll_sim.launch()
-        return jsonify({'launched': True, 'preset': preset})
+            result = ragdoll_sim.launch()
+        return jsonify(result)
 
     if action == 'pause':
         with state_lock:
