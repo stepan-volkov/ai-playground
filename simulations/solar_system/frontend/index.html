@@ -178,6 +178,35 @@
             width: min(90vw, 420px);
         }
 
+        .switch-row {
+            display: flex;
+            gap: 8px;
+            margin-top: 12px;
+            border-top: 1px solid rgba(255, 255, 255, 0.12);
+            padding-top: 10px;
+        }
+
+        .switch-row a {
+            flex: 1;
+            text-align: center;
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 8px;
+            color: #cfd8ec;
+            text-decoration: none;
+            padding: 8px 8px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .switch-row a:hover { color: #FCD34D; border-color: rgba(252, 211, 77, 0.45); }
+
+        .switch-row a[aria-current="page"] {
+            background: rgba(252, 211, 77, 0.16);
+            border-color: rgba(252, 211, 77, 0.5);
+            color: #FCD34D;
+        }
+
         #status {
             position: absolute;
             bottom: 20px;
@@ -215,6 +244,10 @@
                     <p>Sim Time: <span id="sim-time">0.00</span>s</p>
                     <p>FPS: <span id="fps">0</span></p>
                     <p style="margin-top:8px;color:#8898b0;font-size:11px;">Drag to orbit &middot; scroll to zoom toward cursor &middot; click a body to follow</p>
+                </div>
+                <div class="switch-row" aria-label="Switch simulation">
+                    <a href="/solar-system/" aria-current="page">Solar System</a>
+                    <a href="/ragdoll/">Ragdoll</a>
                 </div>
             </div>
         </div>
