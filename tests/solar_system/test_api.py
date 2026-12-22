@@ -7,8 +7,7 @@ import sys
 import time
 
 import pytest
-import requests
-
+import http_client
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -39,10 +38,10 @@ class _Server:
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
-                resp = requests.get(f'{self.base_url}/solar-system/state', timeout=2.0)
+                resp = http_client.get(f'{self.base_url}/solar-system/state', timeout=2.0)
                 if resp.status_code == 200:
                     return True
-            except requests.RequestException:
+            except http_client.RequestException:
                 pass
             if self.proc.poll() is not None:
                 raise RuntimeError('Server process exited before readiness')
@@ -82,21 +81,21 @@ def server(tmp_path_factory):
 def reset_state(server):
     """Discard state mutations from prior tests."""
     server.proc  # keep fixture alive
-    requests.post(f'{server.base_url}/solar-system/reset', timeout=10.0)
+    http_client.post(f'{server.base_url}/solar-system/reset', timeout=10.0)
     yield
 
 
 def _get(server, path, **kwargs):
-    return requests.get(f'{server.base_url}/solar-system{path}', timeout=10.0, **kwargs)
+    return http_client.get(f'{server.base_url}/solar-system{path}', timeout=10.0, **kwargs)
 
 
 def _post(server, path, payload, **kwargs):
-    return requests.post(f'{server.base_url}/solar-system{path}', json=payload, timeout=10.0, **kwargs)
+    return http_client.post(f'{server.base_url}/solar-system{path}', json=payload, timeout=10.0, **kwargs)
 
 
 class TestIndexAndFrontend:
     def test_root_redirects_to_solar_system(self, server):
-        resp = requests.get(f'{server.base_url}/', allow_redirects=False, timeout=10.0)
+        resp = http_client.get(f'{server.base_url}/', allow_redirects=False, timeout=10.0)
         assert resp.status_code in (301, 302, 303, 307, 308)
         assert resp.headers.get('Location', '').endswith('/solar-system/')
 
@@ -178,7 +177,7 @@ class TestControls:
         assert resp.status_code == 400
 
     def test_speed_nan_rejected(self, server):
-        resp = requests.post(
+        resp = http_client.post(
             f'{server.base_url}/solar-system/speed',
             data='{"speed": NaN}',
             headers={'Content-Type': 'application/json'},
