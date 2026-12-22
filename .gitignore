@@ -26,6 +26,7 @@ solar_system/texture_cache/
 **/texture_cache/
 **/backend/assets/
 server/assets/
+simulations/solar_system/assets/
 
 # JavaScript dependencies and build caches
 node_modules/

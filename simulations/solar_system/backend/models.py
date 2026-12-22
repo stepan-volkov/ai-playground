@@ -1,9 +1,19 @@
 """
-Data models for solar system simulation.
-Contains planet and moon data definitions.
+Data models for the solar system simulation.
+
+This module is the single source of truth for the orbital definitions of the
+sun, planets, moons, and the main asteroid belt. Every other module imports
+from here instead of duplicating these tables.
 """
 
-# Orbital parameters for planets
+import os
+
+# Environment flag (SOLAR_LIGHT_TEST=1) selects the lightweight test profile:
+# Sun + Earth + 1 moon, 25 asteroids, 64x32 procedural textures in a temp dir.
+LIGHT_MODE_ENV = 'SOLAR_LIGHT_TEST'
+LIGHT_MODE_TRUE = {'1', 'true', 'yes', 'on'}
+
+# Orbital parameters for planets (units in meters, distances from the barycenter).
 PLANETS = {
     'mercury': {'radius': 2440, 'distance': 57.9e6, 'velocity': 47.4, 'color': '#A5A5A5', 'normal': '#C0C0C0', 'roughness': 0.8},
     'venus': {'radius': 6052, 'distance': 108.2e6, 'velocity': 35.0, 'color': '#E3BB76', 'normal': '#D4AF37', 'roughness': 0.6},
@@ -15,13 +25,13 @@ PLANETS = {
     'neptune': {'radius': 24622, 'distance': 4495.1e6, 'velocity': 5.4, 'color': '#4169E1', 'normal': '#4682B4', 'roughness': 0.5}
 }
 
-# Orbital parameters for moons
+# Orbital parameters for moons (keyed by parent planet, then moon name).
 MOONS = {
-    'mercury': [],
-    'venus': [],
+    'mercury': {},
+    'venus': {},
     'earth': {'moon': {'radius': 1737, 'distance': 384400, 'velocity': 1.02, 'color': '#DDDDDD', 'normal': '#E8E8E8', 'roughness': 0.9}},
     'mars': {'phobos': {'radius': 11, 'distance': 9376, 'velocity': 2.14, 'color': '#8B4513', 'normal': '#A0522D', 'roughness': 0.8},
-              'deimos': {'radius': 6, 'distance': 23463, 'velocity': 1.77, 'color': '#654321', 'normal': '#8B4513', 'roughness': 0.8}},
+             'deimos': {'radius': 6, 'distance': 23463, 'velocity': 1.77, 'color': '#654321', 'normal': '#8B4513', 'roughness': 0.8}},
     'jupiter': {'io': {'radius': 1821, 'distance': 421700, 'velocity': 10.5, 'color': '#FFD700', 'normal': '#FFA500', 'roughness': 0.6},
                 'europa': {'radius': 1560, 'distance': 671034, 'velocity': 8.3, 'color': '#F0E68C', 'normal': '#FFFFE0', 'roughness': 0.7},
                 'ganymede': {'radius': 2634, 'distance': 1070412, 'velocity': 7.1, 'color': '#C0C0C0', 'normal': '#D3D3D3', 'roughness': 0.6},
@@ -44,3 +54,63 @@ SUN = {
     'normal': '#FFFFFF',
     'roughness': 0.3
 }
+
+# Main asteroid belt between Mars and Jupiter (heliocentric semimajor axes).
+ASTEROID_BELT = {
+    'semi_major_min': 2.6e8,
+    'semi_major_max': 7.2e8,
+    'eccentricity_max': 0.5,
+    'inclination_max_deg': 11.5,
+    'min_size': 200,
+    'max_size': 1500,
+    'count': 2000,
+    'light_count': 25,
+    'seed': 42,
+    # Keplerian toy scale: Earth-like angular velocity for semimajor axis 149.6e6.
+    'reference_axis': 149.6e6,
+    'reference_velocity': 29.8,
+}
+
+
+def light_mode_enabled():
+    """Return True when the lightweight test profile is requested."""
+    return os.environ.get(LIGHT_MODE_ENV, '').strip().lower() in LIGHT_MODE_TRUE
+
+
+def get_enabled_planets():
+    """Planet definitions enabled under the current environment."""
+    if light_mode_enabled():
+        return {'earth': dict(PLANETS['earth'])}
+    return {name: dict(p) for name, p in PLANETS.items()}
+
+
+def get_enabled_moons():
+    """Moon definitions enabled under the current environment."""
+    if light_mode_enabled():
+        return {'earth': {moon: dict(params) for moon, params in MOONS['earth'].items()}}
+    return {parent: {moon: dict(params) for moon, params in moons.items()}
+            for parent, moons in MOONS.items()}
+
+
+def get_enabled_sun():
+    return dict(SUN)
+
+
+def get_asteroid_belt_config():
+    """Full (or light-profile) asteroid belt configuration."""
+    config = dict(ASTEROID_BELT)
+    if light_mode_enabled():
+        config['count'] = config['light_count']
+    return config
+
+
+def earth_distance():
+    return PLANETS['earth']['distance']
+
+
+def mars_distance():
+    return PLANETS['mars']['distance']
+
+
+def jupiter_distance():
+    return PLANETS['jupiter']['distance']

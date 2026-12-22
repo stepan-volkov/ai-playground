@@ -18,8 +18,9 @@ A server-heavy, thin-client architecture for browser-based simulations.
 │       ├── backend/           # State, simulation logic, and simulation-specific API
 │       │   ├── __init__.py
 │       │   ├── simulation.py # Orbital simulation logic
-│       │   ├── textures.py   # Texture generation functions
-│       │   └── models.py     # Planet/moon data models
+│       │   ├── asteroids.py  # Deterministic main-asteroid-belt model
+│       │   ├── textures.py   # Procedural PBR texture generation
+│       │   └── models.py     # Planet/moon/belt data models
 │       └── frontend/          # Browser rendering, controls, and assets
 │           ├── index.html
 │           └── src/
@@ -28,7 +29,9 @@ A server-heavy, thin-client architecture for browser-based simulations.
 ├── tests/                     # Tests
 │   ├── solar_system/         # Solar system unit and integration tests
 │   │   ├── test_simulation.py
-│   │   └── test_textures.py
+│   │   ├── test_asteroids.py
+│   │   ├── test_textures.py
+│   │   └── test_api.py
 │   └── end_to_end/           # Browser tests, grouped by simulation
 │       └── solar_system/
 │           ├── conftest.py
@@ -76,6 +79,20 @@ make test end-to-end solar-system
 The browser end-to-end tests require Playwright plus a system Chrome/Chromium
 and use the system `python3` interpreter (it is not part of the `venv`).
 
+### Lightweight test profile
+
+The unit and HTTP integration suites run fast on a laptop or another Mac.
+When `SOLAR_LIGHT_TEST=1` is set the simulation, belt, and texture pipeline run
+in a fast, low-memory profile: Sun + Earth + 1 moon + 25 asteroids, with
+`64x32` procedural textures written to a temporary directory (override the
+directory with `SOLAR_LIGHT_CACHE_DIR`). `make test` always drives tests in
+this profile, so the suite finishes in seconds.
+
+Environment variables honored:
+
+- `SOLAR_LIGHT_TEST=1` — enable the light test profile (enabled automatically for `make test`).
+- `SOLAR_LIGHT_CACHE_DIR=<dir>` — cache directory override for the light profile.
+
 ### Run Server
 
 ```bash
@@ -85,6 +102,28 @@ make run
 # Start with solar system simulation
 make run solar-system
 ```
+
+## Simulation controls
+
+The solar-system viewer supports:
+
+- **Left-click + drag** — orbit and tilt the camera around the current focus
+  target with inertial damping (full 3D inspection from top-down ecliptic views
+  to low grazing angles).
+- **Scroll** — zoom smoothly toward the 3D point/planet under the cursor
+  (raycast against bodies and the ecliptic plane) rather than toward the origin.
+- **Click a planet, moon, or the Sun** — lock the camera and follow that body
+  as it orbits.
+- **Reset View button / `R` key** — smoothly fly the camera back to the default
+  angled overview.
+- **Camera min distance** scales with the focused body's radius so you can zoom
+  right up to a planet's cloud tops, rings, or craters without clipping. When
+  the cursor hits an asteroid during a zoom, min distance and near plane scale
+  with that rock's radius instead, so the belt can be inspected up close.
+
+Generated textures (albedo, normal, roughness) are produced by the server on
+startup and cached to `simulations/solar_system/backend/texture_cache/`.
+`make generate-textures` regenerates them explicitly.
 
 ## Development
 

@@ -1,56 +1,54 @@
 """
-Shared Flask application for hosting simulations.
-Routes simulations to their respective backends.
+Shared Flask application that hosts every simulation.
+Simulation backends own state and rendering; this app routes and serves.
 """
 
-import sys
-import os
+import argparse
 
-# Add the project root to Python path to ensure proper imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from flask import Flask, redirect
 
-from flask import Flask, jsonify, send_from_directory, redirect
-
-app = Flask(__name__, static_folder='assets', static_url_path='/assets')
-
-# Configuration
-TEXTURE_CACHE_DIR = os.path.join(os.path.dirname(__file__), 'texture_cache')
-os.makedirs(TEXTURE_CACHE_DIR, exist_ok=True)
+app = Flask(__name__)
 
 
-# Shared asset serving
-@app.route('/assets/<path:filename>')
-def serve_asset(filename):
-    """Serve static assets (textures, scripts, etc.)"""
-    return send_from_directory(app.static_folder, filename)
-
-
-# Default route - redirect to the solar system simulation
 @app.route('/')
 def index():
-    """Redirect to the solar system simulation"""
+    """Redirect to the solar-system simulation."""
     return redirect('/solar-system/')
 
 
-# Register solar system routes
-def register_solar_system_routes():
-    """Register the solar system simulation routes"""
-    from server.routes.solar_system import solar_system_bp, init_simulation
-    app.register_blueprint(solar_system_bp, url_prefix='/solar-system')
-    return init_simulation
-
-
-register_solar_system_routes()
+_blueprint_registered = False
 
 
 def start_solar_system():
-    """Start the solar system simulation clock and background thread"""
-    from server.routes.solar_system import init_simulation
-    init_simulation()
+    """Register the solar-system blueprint and start its simulation.
+
+    Idempotent: safe to call from both the CLI entrypoint and the
+    in-process test harness. Returns True when the simulation is available.
+    """
+    global _blueprint_registered
+    from server.routes.solar_system import solar_system_bp, init_simulation
+
+    if not _blueprint_registered:
+        app.register_blueprint(solar_system_bp)
+        _blueprint_registered = True
+    return init_simulation()
+
+
+def register_solar_system_routes():
+    """Register the solar-system blueprint and start its simulation."""
+    return start_solar_system()
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Shared AI Playground server')
+    parser.add_argument('--host', default='127.0.0.1', help='Bind host (default: 127.0.0.1)')
+    parser.add_argument('--port', default=5000, type=int, help='Bind port (default: 5000)')
+    args = parser.parse_args()
+
+    register_solar_system_routes()
+    print(f"Starting shared server on http://{args.host}:{args.port}/solar-system/")
+    app.run(host=args.host, port=args.port, debug=False)
 
 
 if __name__ == '__main__':
-    # Register all simulation routes when starting the server
-    start_solar_system()
-    print("Starting shared server...")
-    app.run(host='0.0.0.0', port=5000, debug=False)
+    main()

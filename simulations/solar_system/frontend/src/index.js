@@ -1,114 +1,66 @@
-import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-// Server state endpoint (server is authoritative for simulation state)
+// Server state endpoint — the server is authoritative for simulation state.
 const STATE_URL = '/solar-system/state';
-const ASSETS_URL = '/assets';
+const ASSETS_URL = '/solar-system/assets';
 
-// Camera: orbits a top-down view of the whole system. BASE is the
-// distance at zoom = 1.
-const BASE_CAMERA_DISTANCE = 5e9;
-const MIN_ZOOM = 0.1;
-const MAX_ZOOM = 5;
+// Default angled overview framing (the target of "Reset View" / R).
+const DEFAULT_CAMERA = {
+    distance: 5.2e9,
+    polar: THREE.MathUtils.degToRad(58),
+    azimuth: THREE.MathUtils.degToRad(-42),
+    target: new THREE.Vector3(0, 0, 0),
+};
+const DEFAULT_FOCUS_RADIUS = 696000; // sun radius: the fallback focus
+// The zoom target may never wander farther than the outermost orbit; this
+// keeps horizon-ray ecliptic intersections from flying into empty space.
+const MAX_ZOOM_TARGET_RADIUS = 5.5e9;
 const STATE_POLL_INTERVAL_MS = 100;
+const HOVER_THROTTLE_MS = 120;
+const CLICK_TOLERANCE_PX = 5;
+const ZOOM_TARGET_LERP_RATE = 6;
+// After the last wheel tick, keep tracking the cursor point for this long so
+// the target settles before the view stops following the pointer.
+const CURSOR_TRACK_ACTIVE_MS = 800;
+const RESET_TWEEN_DURATION = 1.1;
+const FOLLOW_TWEEN_DURATION = 0.55;
+const ASTEROID_VISUAL_SCALE = 4;
 
-// FPS counter
-let frameCount = 0;
-let lastFpsTime = performance.now();
-let fps = 0;
+// ---------------------------------------------------------------------------
+// Module state
+// ---------------------------------------------------------------------------
+const state = {
+    latest: null,
+    planets: new Map(), // name -> { mesh, radius, distance, hasRings }
+    moons: new Map(),   // "parent/name" -> { mesh, radius, parent }
+    sun: null,
+    asteroidMesh: null,
+    asteroidCount: 0,
+    tumble: [], // [{ tilt, tilt2, speed, angle }]
+    builtOnce: false,
+    tween: null, // { start, duration, fromPos, toPos, fromTarget, toTarget }
+    follow: null,
+    lastFollowPos: new THREE.Vector3(),
+    hovered: null,
+    desiredTarget: null,
+    desiredZoomRadius: null,
+    // Last pointer position (clientX/clientY) and the time of the last wheel tick.
+    pointerPos: null,
+    lastWheelEventAt: 0,
+};
 
-function updateFPS() {
-    frameCount++;
-    const currentTime = performance.now();
-    if (currentTime - lastFpsTime >= 1000) {
-        fps = Math.round(frameCount * 1000 / (currentTime - lastFpsTime));
-        const fpsEl = document.getElementById('fps');
-        const fpsBadge = document.getElementById('fps-counter');
-        if (fpsEl) fpsEl.textContent = fps;
-        if (fpsBadge) fpsBadge.textContent = `FPS: ${fps}`;
-        frameCount = 0;
-        lastFpsTime = currentTime;
-    }
-}
+let renderer, scene, camera, controls, raycaster, clock;
+const textureLoader = new THREE.TextureLoader();
+const dummy = new THREE.Object3D();
 
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
 function getElement(id) {
     return document.getElementById(id);
 }
 
-// Load textures from the shared server
-async function loadTextures() {
-    const textureNames = [
-        'sun.png',
-        'planet_mercury.png', 'planet_venus.png', 'planet_earth.png', 'planet_mars.png',
-        'planet_jupiter.png', 'planet_saturn.png', 'planet_uranus.png', 'planet_neptune.png',
-        'moon_moon.png', 'moon_phobos.png', 'moon_deimos.png', 'moon_io.png', 'moon_europa.png',
-        'moon_ganymede.png', 'moon_callisto.png', 'moon_titan.png', 'moon_miranda.png',
-        'moon_ariel.png', 'moon_umbriel.png', 'moon_titania.png', 'moon_obelia.png',
-        'moon_trisaga.png', 'moon_proteus.png', 'moon_nereid.png',
-        'saturn_ring.png'
-    ];
-
-    const results = await Promise.all(textureNames.map(async (name) => {
-        try {
-            const response = await fetch(`${ASSETS_URL}/${name}`);
-            if (!response.ok) {
-                console.error(`Failed to load texture: ${name} (status: ${response.status})`);
-                return null;
-            }
-            const blob = await response.blob();
-            return { name, blob };
-        } catch (error) {
-            console.error(`Error loading texture ${name}:`, error);
-            return null;
-        }
-    }));
-
-    const failed = textureNames.filter((name, i) => !results[i] || !results[i].blob);
-    if (failed.length > 0) {
-        console.error(`Failed to load ${failed.length} textures: ${failed.join(', ')}`);
-    }
-    return results.filter(r => r && r.blob);
-}
-
-// Create one THREE.Texture per loaded blob (missing blobs are skipped)
-function createTextureLoader(textures) {
-    const loader = new THREE.TextureLoader();
-    const result = {};
-    textures.forEach(({ name, blob }) => {
-        if (!blob) return;
-        result[name] = loader.load(URL.createObjectURL(blob));
-    });
-    return result;
-}
-
-// Create celestial body (a textured sphere; saturn additionally gets a ring)
-function createCelestialBody(name, radius, texture, x = 0, y = 0, z = 0, hasRings = false, ringTexture = null) {
-    const geometry = new THREE.SphereGeometry(radius, 64, 64);
-    const material = new THREE.MeshStandardMaterial({
-        map: texture || null,
-        roughness: 0.8,
-        metalness: 0.2
-    });
-
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-
-    if (hasRings) {
-        const ringGeometry = new THREE.RingGeometry(70000, 140000, 128);
-        const ringMaterial = new THREE.MeshStandardMaterial({
-            map: ringTexture || texture || null,
-            transparent: true,
-            opacity: 0.8,
-            side: THREE.DoubleSide
-        });
-        const ring = new THREE.Mesh(ringGeometry, ringMaterial);
-        ring.rotation.x = Math.PI / 2;
-        mesh.add(ring);
-    }
-
-    return mesh;
-}
-
-// Soft radial-gradient sprite shared by all glow dots (tinted per-material)
 let softSprite = null;
 function getSoftSprite() {
     if (softSprite) return softSprite;
@@ -128,7 +80,7 @@ function getSoftSprite() {
     return softSprite;
 }
 
-// Visible dot for celestial bodies (renders at a constant pixel size)
+// A glow dot that renders at a constant pixel size regardless of distance.
 function makeGlowDot(colorHex, sizePx, opacity = 0.9) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
@@ -140,19 +92,25 @@ function makeGlowDot(colorHex, sizePx, opacity = 0.9) {
         transparent: true,
         opacity,
         depthWrite: false,
-        blending: THREE.AdditiveBlending
+        blending: THREE.AdditiveBlending,
     });
-    return new THREE.Points(geometry, material);
+    const points = new THREE.Points(geometry, material);
+    points.renderOrder = 10; // draw after the sphere itself
+    return points;
 }
 
-// Background starfield (pure presentation; no simulation data)
 function createStarfield(count = 900, radius = 4e10) {
     const positions = new Float32Array(count * 3);
+    let seed = 1973;
+    const rand = () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed / 2147483648;
+    };
     for (let i = 0; i < count; i++) {
-        const theta = Math.random() * Math.PI * 2;
-        const phi = Math.acos(2 * Math.random() - 1);
-        const r = radius * (0.35 + Math.random() * 0.65);
-        // Keep stars below the orbit plane so they sit behind the scene
+        const theta = rand() * Math.PI * 2;
+        const phi = Math.acos(2 * rand() - 1);
+        const r = radius * (0.35 + rand() * 0.65);
+        // Keep stars slightly below the orbit plane so they sit behind it.
         positions[i * 3] = Math.sin(phi) * Math.cos(theta) * r;
         positions[i * 3 + 1] = -Math.abs(Math.cos(phi)) * r * 0.4 - r * 0.1;
         positions[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * r;
@@ -166,14 +124,13 @@ function createStarfield(count = 900, radius = 4e10) {
         transparent: true,
         opacity: 0.75,
         depthWrite: false,
-        blending: THREE.AdditiveBlending
+        blending: THREE.AdditiveBlending,
     });
     return new THREE.Points(geometry, material);
 }
 
-// Faint orbit ring laid in the x-z plane (pure presentation)
 function makeOrbitRing(radius, color = 0x3d4a6b, opacity = 0.35) {
-    const segments = 128;
+    const segments = 160;
     const points = [];
     for (let i = 0; i < segments; i++) {
         const angle = (i / segments) * Math.PI * 2;
@@ -184,339 +141,795 @@ function makeOrbitRing(radius, color = 0x3d4a6b, opacity = 0.35) {
     return new THREE.LineLoop(geometry, material);
 }
 
-// Main initialization
-async function init() {
-    const container = getElement('canvas-container');
-    const loadingEl = getElement('loading');
+// ---------------------------------------------------------------------------
+// Renderer / scene setup
+// ---------------------------------------------------------------------------
+function defaultCameraPosition() {
+    const sinP = Math.sin(DEFAULT_CAMERA.polar);
+    return new THREE.Vector3(
+        sinP * Math.sin(DEFAULT_CAMERA.azimuth) * DEFAULT_CAMERA.distance,
+        Math.cos(DEFAULT_CAMERA.polar) * DEFAULT_CAMERA.distance,
+        sinP * Math.cos(DEFAULT_CAMERA.azimuth) * DEFAULT_CAMERA.distance,
+    );
+}
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+function initRenderer(container) {
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(window.innerWidth, window.innerHeight);
     container.appendChild(renderer.domElement);
 
-    // Load textures
-    const textures = await loadTextures();
-    const textureObjects = createTextureLoader(textures);
-
-    // Create scene
-    const scene = new THREE.Scene();
+    scene = new THREE.Scene();
     scene.add(createStarfield());
 
-    // Add camera (top-down view of the x-z orbit plane)
-    let zoom = parseFloat(getElement('zoom-slider')?.value ?? '1') || 1;
-    zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
-
-    const camera = new THREE.PerspectiveCamera(
-        60,
-        window.innerWidth / window.innerHeight,
-        100,
-        5e11
-    );
-    camera.up.set(0, 0, -1);
-    camera.position.set(0, BASE_CAMERA_DISTANCE * zoom, 0);
+    camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 100, 1.2e11);
+    camera.position.copy(defaultCameraPosition());
     camera.lookAt(0, 0, 0);
 
-    // Add lights
-    const ambientLight = new THREE.AmbientLight(0x333333);
-    scene.add(ambientLight);
+    controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.enablePan = false;
+    controls.enableZoom = true;
+    controls.zoomSpeed = 1.2;
+    controls.minPolarAngle = Math.PI * 0.02;
+    controls.maxPolarAngle = Math.PI * 0.49;
+    controls.maxDistance = 1.2e10;
+    controls.target.set(0, 0, 0);
+    raycaster = new THREE.Raycaster();
+    clock = new THREE.Clock();
 
-    const sunLight = new THREE.PointLight(0xffffff, 2, 0, 0);
+    scene.add(new THREE.AmbientLight(0x4c5262, 0.9));
+    const sunLight = new THREE.PointLight(0xffffff, 2.2, 0, 0);
     sunLight.position.set(0, 0, 0);
     scene.add(sunLight);
+}
 
-    // Create celestial bodies
-    const bodies = {};
-    const planetTextures = {
-        'sun': textureObjects['sun.png'],
-        'mercury': textureObjects['planet_mercury.png'],
-        'venus': textureObjects['planet_venus.png'],
-        'earth': textureObjects['planet_earth.png'],
-        'mars': textureObjects['planet_mars.png'],
-        'jupiter': textureObjects['planet_jupiter.png'],
-        'saturn': textureObjects['planet_saturn.png'],
-        'uranus': textureObjects['planet_uranus.png'],
-        'neptune': textureObjects['planet_neptune.png']
+function makeAsteroidGeometry(radius = 1) {
+    // Unit icosahedron with deterministic per-vertex displacement.
+    const geometry = new THREE.IcosahedronGeometry(radius, 1);
+    const pos = geometry.attributes.position;
+    let seed = 424242;
+    const rand = () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed / 2147483648;
     };
-
-    const moonTextures = {
-        'moon': textureObjects['moon_moon.png'],
-        'phobos': textureObjects['moon_phobos.png'],
-        'deimos': textureObjects['moon_deimos.png'],
-        'io': textureObjects['moon_io.png'],
-        'europa': textureObjects['moon_europa.png'],
-        'ganymede': textureObjects['moon_ganymede.png'],
-        'callisto': textureObjects['moon_callisto.png'],
-        'titan': textureObjects['moon_titan.png'],
-        'miranda': textureObjects['moon_miranda.png'],
-        'ariel': textureObjects['moon_ariel.png'],
-        'umbriel': textureObjects['moon_umbriel.png'],
-        'titania': textureObjects['moon_titania.png'],
-        'obelia': textureObjects['moon_obelia.png'],
-        'trisaga': textureObjects['moon_trisaga.png'],
-        'proteus': textureObjects['moon_proteus.png'],
-        'nereid': textureObjects['moon_nereid.png']
-    };
-
-    const ringTexture = textureObjects['saturn_ring.png'];
-
-    // Create Sun
-    const sunRadius = 696000;
-    const sun = createCelestialBody('sun', sunRadius, planetTextures['sun']);
-    sun.material.emissive = new THREE.Color('#FCD34D');
-    sun.material.emissiveIntensity = 0.9;
-    const sunGlow = makeGlowDot(0xFFE9B3, 32, 0.9);
-    sun.userData.glow = sunGlow;
-    sun.add(sunGlow);
-    scene.add(sun);
-    bodies.sun = { mesh: sun, radius: sunRadius, distance: 0, velocity: 0, moons: {} };
-
-    // Create planets
-    const planetData = {
-        'mercury': { radius: 2440, distance: 57.9e6, velocity: 47.4 },
-        'venus': { radius: 6052, distance: 108.2e6, velocity: 35.0 },
-        'earth': { radius: 6371, distance: 149.6e6, velocity: 29.8 },
-        'mars': { radius: 3390, distance: 227.9e6, velocity: 24.1 },
-        'jupiter': { radius: 69911, distance: 778.6e6, velocity: 13.1 },
-        'saturn': { radius: 58232, distance: 1433.5e6, velocity: 9.7, hasRings: true },
-        'uranus': { radius: 25362, distance: 2872.5e6, velocity: 6.8 },
-        'neptune': { radius: 24622, distance: 4495.1e6, velocity: 5.4 }
-    };
-
-    const planetSizePx = {
-        'mercury': 8, 'venus': 9, 'earth': 9, 'mars': 7,
-        'jupiter': 13, 'saturn': 12, 'uranus': 10, 'neptune': 10
-    };
-    const planetColors = {
-        'mercury': '#A5A5A5', 'venus': '#E3BB76', 'earth': '#6B93D6', 'mars': '#C1440E',
-        'jupiter': '#D8CA9D', 'saturn': '#F4D03F', 'uranus': '#7FFFD4', 'neptune': '#4169E1'
-    };
-
-    for (const [name, data] of Object.entries(planetData)) {
-        const texture = planetTextures[name];
-        const mesh = createCelestialBody(
-            name, data.radius, texture, 0, 0, 0,
-            Boolean(data.hasRings), ringTexture
-        );
-        const glow = makeGlowDot(new THREE.Color(planetColors[name]), planetSizePx[name]);
-        mesh.userData.glow = glow;
-        mesh.add(glow);
-        scene.add(makeOrbitRing(data.distance));
-        scene.add(mesh);
-        bodies[name] = {
-            mesh, radius: data.radius, distance: data.distance,
-            velocity: data.velocity, moons: {}
-        };
+    const displacement = new Map();
+    for (let i = 0; i < pos.count; i++) {
+        const key = `${pos.getX(i).toFixed(6)}|${pos.getY(i).toFixed(6)}|${pos.getZ(i).toFixed(6)}`;
+        if (!displacement.has(key)) displacement.set(key, 0.78 + 0.45 * rand());
+        const scale = displacement.get(key);
+        pos.setXYZ(i, pos.getX(i) * scale, pos.getY(i) * scale, pos.getZ(i) * scale);
     }
+    geometry.computeVertexNormals();
+    return geometry;
+}
 
-    // Create moons
-    const moonData = {
-        'earth': { moon: { radius: 1737, distance: 384400, velocity: 1.02 } },
-        'mars': {
-            phobos: { radius: 11, distance: 9376, velocity: 2.14 },
-            deimos: { radius: 6, distance: 23463, velocity: 1.77 }
-        },
-        'jupiter': {
-            io: { radius: 1821, distance: 421700, velocity: 10.5 },
-            europa: { radius: 1560, distance: 671034, velocity: 8.3 },
-            ganymede: { radius: 2634, distance: 1070412, velocity: 7.1 },
-            callisto: { radius: 2410, distance: 1882709, velocity: 6.2 }
-        },
-        'saturn': { titan: { radius: 2575, distance: 1221870, velocity: 5.6 } },
-        'uranus': {
-            miranda: { radius: 235, distance: 129120, velocity: 10.5 },
-            ariel: { radius: 578, distance: 191032, velocity: 9.1 },
-            umbriel: { radius: 584, distance: 266300, velocity: 8.5 },
-            titania: { radius: 788, distance: 436000, velocity: 7.6 },
-            obelia: { radius: 584, distance: 583520, velocity: 6.8 }
-        },
-        'neptune': {
-            trisaga: { radius: 320, distance: 354990, velocity: 8.7 },
-            proteus: { radius: 420, distance: 500090, velocity: 7.5 },
-            nereid: { radius: 170, distance: 5010000, velocity: 4.5 }
-        }
-    };
-
-    for (const [planetName, moons] of Object.entries(moonData)) {
-        const planetBody = bodies[planetName];
-        if (!planetBody) {
-            console.warn(`Planet ${planetName} not found in bodies. Available:`, Object.keys(bodies));
-            continue;
-        }
-
-        for (const [moonName, moonSpec] of Object.entries(moons)) {
-            const texture = moonTextures[moonName];
-            if (!texture) {
-                console.error(`Texture not found for ${planetName}_${moonName}`);
-            }
-            try {
-                const mesh = createCelestialBody(
-                    moonName, moonSpec.radius, texture || null, 0, 0, 0
-                );
-                const glow = makeGlowDot(0xE8E8E8, 6, 0.8);
-                mesh.userData.glow = glow;
-                mesh.add(glow);
-                planetBody.moons[moonName] = {
-                    mesh,
-                    radius: moonSpec.radius,
-                    distance: moonSpec.distance,
-                    velocity: moonSpec.velocity
-                };
-                scene.add(mesh);
-            } catch (error) {
-                console.error(`Error creating moon ${planetName}_${moonName}:`, error);
-            }
-        }
-    }
-
-    // Apply server-reported state to the scene
-    function applyState(data) {
-        if (!data) return;
-        if (typeof data.sim_time === 'number') {
-            const el = getElement('sim-time');
-            if (el) el.textContent = data.sim_time.toFixed(2);
-        }
-        if (typeof data.paused === 'boolean') {
-            const btn = getElement('play-pause');
-            if (btn) btn.textContent = data.paused ? 'Resume' : 'Pause';
-        }
-        if (typeof data.speed === 'number') {
-            const speedSlider = getElement('speed-slider');
-            if (speedSlider && document.activeElement !== speedSlider) {
-                speedSlider.value = String(data.speed);
-            }
-        }
-
-        // Position planets from the server (single fetch per poll)
-        for (const [name, body] of Object.entries(bodies)) {
-            if (!body.mesh || name === 'sun') continue;
-            const planetState = data.planets?.[name];
-            if (!planetState) continue;
-            const pos = planetState.position;
-            if (Array.isArray(pos) && pos.length >= 3) {
-                body.mesh.position.set(pos[0], pos[1] ?? 0, pos[2]);
-            }
-            if (typeof planetState.angle === 'number') {
-                body.mesh.rotation.y = planetState.angle;
-            }
-        }
-
-        // Position moons (server reports absolute positions relative to the barycenter)
-        for (const [planetName, body] of Object.entries(bodies)) {
-            const planetMoons = data.moons?.[planetName];
-            if (!planetMoons) continue;
-            for (const [moonName, moon] of Object.entries(body.moons)) {
-                const moonState = planetMoons[moonName];
-                if (!moonState) continue;
-                const pos = moonState.position;
-                if (Array.isArray(pos) && pos.length >= 3) {
-                    moon.mesh.position.set(pos[0], pos[1] ?? 0, pos[2]);
-                }
-            }
-        }
-    }
-
-    // Server control actions (fire and forget with error logging)
-    async function postControl(url, body) {
+// ---------------------------------------------------------------------------
+// Texture loading (server-rendered; plain colors as fallback until maps arrive)
+// Textures load in the background so the scene paints immediately.
+async function loadTexture(fileName) {
+    try {
+        const response = await fetch(`${ASSETS_URL}/${fileName}`);
+        if (!response.ok) throw new Error(`status ${response.status}`);
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
         try {
-            const response = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: body === undefined ? undefined : JSON.stringify(body)
-            });
-            if (!response.ok) {
-                console.error(`Control request failed: ${url} (status: ${response.status})`);
-            }
-        } catch (error) {
-            console.error(`Control request failed: ${url}`, error);
+            return await textureLoader.loadAsync(url);
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+    } catch (error) {
+        console.warn(`Could not load texture ${fileName}:`, error.message || error);
+        return null;
+    }
+}
+
+function gatherTextureFiles(data) {
+    const files = ['sun.png'];
+    for (const name of Object.keys(data.planets ?? {})) {
+        files.push(`planet_${name}.png`, `planet_${name}_normal.png`, `planet_${name}_roughness.png`);
+    }
+    if (data.planets?.saturn) files.push('saturn_ring.png');
+    for (const moons of Object.values(data.moons ?? {})) {
+        for (const name of Object.keys(moons ?? {})) {
+            files.push(`moon_${name}.png`, `moon_${name}_normal.png`, `moon_${name}_roughness.png`);
+        }
+    }
+    return [...new Set(files)];
+}
+
+async function loadAllTextures(files) {
+    const loaded = await Promise.all(
+        files.map(async (name) => [name, await loadTexture(name)]),
+    );
+    const map = new Map();
+    for (const [name, texture] of loaded) {
+        if (texture) map.set(name, texture);
+    }
+    return map;
+}
+
+function applyBodyTextures(textures, body) {
+    const albedo = textures.get(`${body.textureBase}.png`);
+    const normal = textures.get(`${body.textureBase}_normal.png`);
+    const rough = textures.get(`${body.textureBase}_roughness.png`);
+    let changed = false;
+    if (albedo && body.mesh.material.map !== albedo) {
+        body.mesh.material.map = albedo;
+        body.mesh.material.color.set('#ffffff');
+        changed = true;
+    }
+    if (normal && body.mesh.material.normalMap !== normal) {
+        body.mesh.material.normalMap = normal;
+        body.mesh.material.normalScale = new THREE.Vector2(0.85, 0.85);
+        changed = true;
+    }
+    if (rough && body.mesh.material.roughnessMap !== rough) {
+        body.mesh.material.roughnessMap = rough;
+        body.mesh.material.roughness = 1.0;
+        changed = true;
+    }
+    if (changed) body.mesh.material.needsUpdate = true;
+}
+
+function applyLoadedTextures(textures) {
+    if (state.sun && textures.has('sun.png')) {
+        state.sun.material.map = textures.get('sun.png');
+        state.sun.material.color.set('#fff4d6');
+        state.sun.material.needsUpdate = true;
+    }
+    for (const body of state.planets.values()) {
+        applyBodyTextures(textures, body);
+        if (body.ringMaterial && textures.has('saturn_ring.png')) {
+            body.ringMaterial.map = textures.get('saturn_ring.png');
+            body.ringMaterial.color.set('#ffffff');
+            body.ringMaterial.needsUpdate = true;
+        }
+    }
+    for (const body of state.moons.values()) {
+        applyBodyTextures(textures, body);
+    }
+}
+
+async function loadTexturesInBackground(files) {
+    try {
+        const textures = await loadAllTextures(files);
+        state.textures = textures;
+        applyLoadedTextures(textures);
+    } catch (error) {
+        console.warn('Texture load failed:', error.message || error);
+    }
+}
+
+// Body factories
+// ---------------------------------------------------------------------------
+function createBodyMaterial(fallbackColor, emissive) {
+    const material = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(fallbackColor),
+        roughness: 0.85,
+        metalness: 0.08,
+    });
+    if (emissive) {
+        material.emissive = new THREE.Color(emissive);
+        material.emissiveIntensity = 1.05;
+    }
+    return material;
+}
+
+function splitName(name) {
+    return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+function buildSun() {
+    const sunRadius = 696000;
+    const material = createBodyMaterial('#FCD34D', '#FDB931');
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(sunRadius, 48, 48), material);
+    mesh.userData.body = { kind: 'sun', name: 'Sun', radius: sunRadius, getPosition: () => mesh.position.clone() };
+    mesh.add(makeGlowDot(0xFFE9B3, 34, 0.9));
+    scene.add(mesh);
+    state.sun = mesh;
+}
+
+function buildPlanet(name, spec) {
+    const radius = spec.radius ?? 5000;
+    const material = createBodyMaterial(spec.color || '#aabbcc');
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 48, 48), material);
+    mesh.userData.body = { kind: 'planet', name: splitName(name), radius, getPosition: () => mesh.position.clone() };
+    mesh.add(makeGlowDot(new THREE.Color(spec.color || '#ffffff'), 10, 0.85));
+
+    let ringMaterial = null;
+    if (spec.has_rings && spec.ring_inner && spec.ring_outer) {
+        const ringGeometry = new THREE.RingGeometry(spec.ring_inner, spec.ring_outer, 180);
+        ringMaterial = new THREE.MeshStandardMaterial({
+            color: '#d8c8a0',
+            transparent: true,
+            opacity: 0.92,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            roughness: 0.9,
+            metalness: 0.05,
+        });
+        const ring = new THREE.Mesh(ringGeometry, ringMaterial);
+        ring.rotation.x = Math.PI / 2;
+        mesh.add(ring);
+    }
+
+    if (spec.distance && spec.distance > 0) scene.add(makeOrbitRing(spec.distance));
+    scene.add(mesh);
+    state.planets.set(name, {
+        mesh, radius, distance: spec.distance ?? 0,
+        hasRings: Boolean(spec.has_rings),
+        ringMaterial,
+        textureBase: `planet_${name}`,
+    });
+    return mesh;
+}
+
+function buildMoon(parentName, moonName, spec) {
+    const radius = spec.radius ?? 1000;
+    const material = createBodyMaterial(spec.color || '#e8e8e8');
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 32), material);
+    const label = `${splitName(moonName)} (${parentName})`;
+    mesh.userData.body = { kind: 'moon', name: label, radius, getPosition: () => mesh.position.clone() };
+    mesh.add(makeGlowDot(new THREE.Color(spec.color || '#e8e8e8'), 7, 0.8));
+    scene.add(mesh);
+    state.moons.set(`${parentName}/${moonName}`, {
+        mesh, radius, parent: parentName, textureBase: `moon_${moonName}`,
+    });
+    return mesh;
+}
+
+function buildAsteroidsMesh(count) {
+    const geometry = makeAsteroidGeometry(1);
+    const material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        flatShading: true,
+        roughness: 0.95,
+        metalness: 0.05,
+    });
+    const mesh = new THREE.InstancedMesh(geometry, material, count);
+    mesh.count = count;
+    mesh.frustumCulled = false;
+
+    // Deterministic per-instance tumble + stony/carbonaceous tints.
+    state.tumble = [];
+    let seed = 424242 + count;
+    const rand = () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed / 2147483648;
+    };
+    const color = new THREE.Color();
+    for (let i = 0; i < count; i++) {
+        const hue = 0.06 + 0.09 * rand();
+        const sat = 0.1 + 0.22 * rand();
+        const light = 0.16 + 0.28 * rand();
+        color.setHSL(hue, sat, light);
+        mesh.setColorAt(i, color);
+        state.tumble.push({
+            tilt: rand() * Math.PI,
+            tilt2: rand() * Math.PI,
+            speed: (0.15 + 0.5 * rand()) * (rand() > 0.5 ? 1 : -1),
+            angle: rand() * Math.PI * 2,
+        });
+        dummy.position.set(0, 0, 0);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+    }
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.instanceMatrix.needsUpdate = true;
+
+    scene.add(mesh);
+    state.asteroidMesh = mesh;
+    state.asteroidCount = count;
+}
+
+// ---------------------------------------------------------------------------
+// Scene assembly (server-driven: the state payload owns the body list)
+// ---------------------------------------------------------------------------
+function buildScene(data) {
+    initRenderer(getElement('canvas-container'));
+
+    buildSun();
+
+    for (const [name, spec] of Object.entries(data.planets ?? {})) {
+        buildPlanet(name, spec);
+    }
+
+    for (const [parentName, moons] of Object.entries(data.moons ?? {})) {
+        if (!data.planets?.[parentName]) continue;
+        for (const [moonName, spec] of Object.entries(moons ?? {})) {
+            buildMoon(parentName, moonName, spec);
         }
     }
 
-    // Event listeners (controls)
-    getElement('play-pause')?.addEventListener('click', () => {
-        const btn = getElement('play-pause');
-        if (btn?.textContent === 'Pause') {
-            btn.textContent = 'Resume';
-            postControl('/solar-system/pause');
-        } else {
-            btn.textContent = 'Pause';
-            postControl('/solar-system/resume');
+    const asteroids = data.asteroids;
+    if (asteroids && asteroids.count > 0) {
+        buildAsteroidsMesh(asteroids.count);
+    }
+
+    // Textures load in the background; the scene paints immediately.
+    loadTexturesInBackground(gatherTextureFiles(data));
+}
+
+// ---------------------------------------------------------------------------
+// State application
+// ---------------------------------------------------------------------------
+function applyState(data) {
+    state.latest = data;
+
+    const simTimeEl = getElement('sim-time');
+    if (simTimeEl && typeof data.sim_time === 'number') {
+        simTimeEl.textContent = data.sim_time.toFixed(2);
+    }
+
+    const pausedBtn = getElement('play-pause');
+    if (pausedBtn && typeof data.paused === 'boolean') {
+        pausedBtn.textContent = data.paused ? 'Resume' : 'Pause';
+    }
+
+    const speedSlider = getElement('speed-slider');
+    if (speedSlider && typeof data.speed === 'number' && document.activeElement !== speedSlider) {
+        speedSlider.value = String(data.speed);
+    }
+
+    for (const [name, body] of state.planets) {
+        const planetState = data.planets?.[name];
+        if (!planetState) continue;
+        const pos = planetState.position;
+        if (Array.isArray(pos) && pos.length >= 3) body.mesh.position.set(pos[0], pos[1] ?? 0, pos[2]);
+        if (typeof planetState.angle === 'number') body.mesh.rotation.y = planetState.angle;
+    }
+
+    for (const [key, body] of state.moons) {
+        const [parentName, moonName] = key.split('/');
+        const moonState = data.moons?.[parentName]?.[moonName];
+        if (!moonState) continue;
+        const pos = moonState.position;
+        if (Array.isArray(pos) && pos.length >= 3) body.mesh.position.set(pos[0], pos[1] ?? 0, pos[2]);
+    }
+}
+
+function setStatus(message) {
+    const statusEl = getElement('status');
+    if (!statusEl) return;
+    if (message) {
+        statusEl.textContent = message;
+        statusEl.style.display = 'block';
+    } else {
+        statusEl.style.display = 'none';
+    }
+}
+
+function showLoading(message) {
+    const loadingEl = getElement('loading');
+    if (loadingEl) {
+        loadingEl.textContent = message;
+        loadingEl.style.display = 'block';
+    }
+}
+
+function hideLoading() {
+    const loadingEl = getElement('loading');
+    if (loadingEl) loadingEl.style.display = 'none';
+}
+
+function updateTrackingLabel() {
+    const trackingEl = getElement('tracking');
+    if (trackingEl && state.follow) {
+        trackingEl.textContent = state.follow.name;
+    } else if (trackingEl) {
+        trackingEl.textContent = 'none';
+    }
+}
+
+async function pollOnce() {
+    try {
+        const response = await fetch(STATE_URL);
+        if (!response.ok) throw new Error(`state request failed (${response.status})`);
+        const data = await response.json();
+
+        if (!state.builtOnce) {
+            buildScene(data);
+            wireControls();
+            wireCameraControls();
+            state.builtOnce = true;
+            hideLoading();
         }
+
+        applyState(data);
+        setStatus(null);
+    } catch (error) {
+        console.warn('State poll failed:', error.message || error);
+        setStatus('Server offline — retrying…');
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Camera behaviour
+// ---------------------------------------------------------------------------
+function pointerNDC(pos) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    return {
+        x: ((pos.clientX - rect.left) / rect.width) * 2 - 1,
+        y: -((pos.clientY - rect.top) / rect.height) * 2 + 1,
+    };
+}
+
+function allPickMeshes() {
+    const meshes = [];
+    if (state.sun) meshes.push(state.sun);
+    for (const planet of state.planets.values()) meshes.push(planet.mesh);
+    for (const moon of state.moons.values()) meshes.push(moon.mesh);
+    return meshes;
+}
+
+function pickBody(event) {
+    const ndc = pointerNDC(event);
+    raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
+    const hits = raycaster.intersectObjects(allPickMeshes(), false);
+    if (!hits.length) return null;
+    return hits[0].object.userData.body ?? null;
+}
+
+function pickWorldPoint(pos) {
+    const ndc = pointerNDC(pos);
+    raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
+    const meshes = [...allPickMeshes()];
+    if (state.asteroidMesh) meshes.push(state.asteroidMesh);
+    const hits = raycaster.intersectObjects(meshes, false);
+    if (hits.length) {
+        // Zoom toward the hit surface point; keeps the view centered on the
+        // body under the cursor as it moves.
+        const hit = hits[0];
+        let radius = null;
+        if (hit.object === state.asteroidMesh && hit.instanceId !== undefined) {
+            const m = new THREE.Matrix4();
+            state.asteroidMesh.getMatrixAt(hit.instanceId, m);
+            const p = new THREE.Vector3();
+            const q = new THREE.Quaternion();
+            const sc = new THREE.Vector3();
+            m.decompose(p, q, sc);
+            radius = sc.x;
+        } else {
+            const body = hit.object.userData.body;
+            radius = body?.radius ?? null;
+        }
+        return { point: hit.point.clone(), radius };
+    }
+    // Empty sky: fall back to the ecliptic plane under the cursor. Not every
+    // ray intersects the plane (e.g. skyward rays) — in that case no target.
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const point = new THREE.Vector3();
+    if (!raycaster.ray.intersectPlane(plane, point)) return null;
+    // Bound the fallback to the outermost orbit so horizon-ray intersections
+    // stay a finite, sane distance from the system.
+    const radius = point.length();
+    if (radius > MAX_ZOOM_TARGET_RADIUS) point.setLength(MAX_ZOOM_TARGET_RADIUS);
+    return { point, radius: null };
+}
+
+function focusRadiusFor(body) {
+    return body ? body.radius : DEFAULT_FOCUS_RADIUS;
+}
+
+function updateZoomTarget(dt, now) {
+    if (state.follow || state.tween || !state.pointerPos) return;
+    if (now - state.lastWheelEventAt > CURSOR_TRACK_ACTIVE_MS) {
+        state.desiredTarget = null;
+        state.desiredZoomRadius = null;
+        return;
+    }
+    const result = pickWorldPoint(state.pointerPos);
+    state.desiredTarget = result?.point ?? null;
+    state.desiredZoomRadius = result?.radius ?? null;
+    if (!result) return;
+    const t = 1 - Math.exp(-ZOOM_TARGET_LERP_RATE * dt);
+    controls.target.lerp(state.desiredTarget, t);
+}
+
+function updateFocusCamera() {
+    const body = state.follow || state.hovered;
+    if (body) {
+        const radius = focusRadiusFor(body);
+        controls.minDistance = Math.max(radius * 1.35, 200);
+        camera.near = Math.max(radius * 0.05, 0.5);
+    } else if (state.desiredTarget) {
+        // Cursor-tracking a world point (e.g. the asteroid belt): allow a tight close-up.
+        if (state.desiredZoomRadius) {
+            controls.minDistance = Math.max(state.desiredZoomRadius * 1.35, 200);
+            camera.near = Math.max(state.desiredZoomRadius * 0.05, 0.5);
+        } else {
+            controls.minDistance = 200;
+            camera.near = 10;
+        }
+    } else {
+        const radius = DEFAULT_FOCUS_RADIUS;
+        controls.minDistance = Math.max(radius * 1.35, 200);
+        camera.near = Math.max(radius * 0.05, 0.5);
+    }
+    camera.updateProjectionMatrix();
+}
+
+function clearFollowTracking() {
+    state.follow = null;
+    state.desiredTarget = null;
+    state.desiredZoomRadius = null;
+    state.lastWheelEventAt = 0;
+    updateTrackingLabel();
+}
+
+function setFollow(body) {
+    state.follow = body;
+    state.desiredTarget = null;
+    state.desiredZoomRadius = null;
+    state.lastWheelEventAt = 0;
+    if (!body) {
+        updateTrackingLabel();
+        return;
+    }
+    // Ease the camera toward the body, preserving the view direction.
+    const targetPos = body.getPosition();
+    const offset = camera.position.clone().sub(controls.target);
+    state.tween = {
+        start: performance.now(),
+        duration: FOLLOW_TWEEN_DURATION,
+        fromPos: camera.position.clone(),
+        toPos: targetPos.clone().add(offset),
+        fromTarget: controls.target.clone(),
+        toTarget: targetPos.clone(),
+    };
+    state.lastFollowPos.copy(targetPos);
+    controls.enabled = false;
+    updateTrackingLabel();
+}
+
+function cancelTween() {
+    if (state.tween) {
+        state.tween = null;
+        if (controls.enabled === false) controls.enabled = true;
+    }
+}
+
+function startResetViewTween() {
+    const fromPos = camera.position.clone();
+    const fromTarget = controls.target.clone();
+    state.tween = {
+        start: performance.now(),
+        duration: RESET_TWEEN_DURATION,
+        fromPos,
+        toPos: defaultCameraPosition(),
+        fromTarget,
+        toTarget: DEFAULT_CAMERA.target.clone(),
+    };
+    controls.enabled = false;
+    state.follow = null;
+    state.hovered = null;
+    state.desiredTarget = null;
+    state.desiredZoomRadius = null;
+    state.lastWheelEventAt = 0;
+    updateTrackingLabel();
+}
+
+function updateTween(now) {
+    if (!state.tween) return;
+    const t = (now - state.tween.start) / (state.tween.duration * 1000);
+    if (t >= 1) {
+        camera.position.copy(state.tween.toPos);
+        controls.target.copy(state.tween.toTarget);
+        state.tween = null;
+        controls.enabled = true;
+        if (state.follow) state.lastFollowPos.copy(state.follow.getPosition());
+        return;
+    }
+    const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    camera.position.lerpVectors(state.tween.fromPos, state.tween.toPos, ease);
+    controls.target.lerpVectors(state.tween.fromTarget, state.tween.toTarget, ease);
+    controls.update();
+}
+
+function updateFollow() {
+    if (!state.follow) return;
+    const pos = state.follow.getPosition();
+    const delta = pos.clone().sub(state.lastFollowPos);
+    if (delta.lengthSq() > 0) {
+        camera.position.add(delta);
+        controls.target.add(delta);
+    }
+    state.lastFollowPos.copy(pos);
+}
+
+function wireCameraControls() {
+    const dom = renderer.domElement;
+
+    // Scrolling cancels any in-flight camera tween; OrbitControls zooms the
+    // camera toward the point under the cursor (handled in updateZoomTarget).
+    dom.addEventListener('wheel', (event) => {
+        cancelTween();
+        state.pointerPos = { clientX: event.clientX, clientY: event.clientY };
+        state.lastWheelEventAt = performance.now();
+    }, { passive: true });
+
+    let pointerStart = null;
+    dom.addEventListener('pointerdown', (event) => {
+        pointerStart = { x: event.clientX, y: event.clientY };
+        cancelTween();
+        clearFollowTracking();
+    });
+    dom.addEventListener('pointerup', (event) => {
+        if (!pointerStart) return;
+        const dx = event.clientX - pointerStart.x;
+        const dy = event.clientY - pointerStart.y;
+        pointerStart = null;
+        if (Math.hypot(dx, dy) > CLICK_TOLERANCE_PX) return;
+        const body = pickBody(event);
+        setFollow(body || null);
+    });
+
+    let lastHover = 0;
+    dom.addEventListener('pointermove', (event) => {
+        state.pointerPos = { clientX: event.clientX, clientY: event.clientY };
+        const now = performance.now();
+        if (now - lastHover < HOVER_THROTTLE_MS) return;
+        lastHover = now;
+        state.hovered = pickBody(event);
+        dom.style.cursor = state.hovered ? 'pointer' : 'grab';
+    });
+
+    window.addEventListener('keydown', (event) => {
+        if (event.key === 'r' || event.key === 'R') startResetViewTween();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Asteroid instances
+// ---------------------------------------------------------------------------
+function updateAsteroids(dt) {
+    const mesh = state.asteroidMesh;
+    const latest = state.latest;
+    if (!mesh || !latest?.asteroids) return;
+    const positions = latest.asteroids.positions;
+    const sizes = latest.asteroids.sizes;
+    if (!positions || positions.length < 3 * mesh.count) return;
+
+    for (let i = 0; i < mesh.count; i++) {
+        const idx = 3 * i;
+        const scale = Math.max(1, (sizes[i] ?? 100) * ASTEROID_VISUAL_SCALE);
+        const tumble = state.tumble[i];
+        if (!tumble) continue;
+        tumble.angle += tumble.speed * dt;
+
+        dummy.position.set(positions[idx], positions[idx + 1] ?? 0, positions[idx + 2]);
+        dummy.rotation.set(tumble.tilt + tumble.angle, tumble.tilt2, 0);
+        dummy.scale.setScalar(scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
+// FPS + animation loop
+// ---------------------------------------------------------------------------
+let frameCount = 0;
+let lastFpsTime = performance.now();
+
+function updateFPS(now) {
+    frameCount++;
+    if (now - lastFpsTime >= 1000) {
+        const fps = Math.round((frameCount * 1000) / (now - lastFpsTime));
+        const fpsEl = getElement('fps');
+        const badge = getElement('fps-counter');
+        if (fpsEl) fpsEl.textContent = fps;
+        if (badge) badge.textContent = `FPS: ${fps}`;
+        frameCount = 0;
+        lastFpsTime = now;
+    }
+}
+
+let lastStatePoll = 0;
+
+function animate() {
+    requestAnimationFrame(animate);
+
+    if (!state.builtOnce) {
+        // Boot phase: keep polling until the server answers.
+        const now = performance.now();
+        if (now - lastStatePoll >= STATE_POLL_INTERVAL_MS) {
+            lastStatePoll = now;
+            pollOnce();
+        }
+        return;
+    }
+
+    const dt = Math.min(clock.getDelta(), 0.1);
+    const now = performance.now();
+
+    if (now - lastStatePoll >= STATE_POLL_INTERVAL_MS) {
+        lastStatePoll = now;
+        pollOnce();
+    }
+
+    updateFollow();
+    updateTween(now);
+    updateZoomTarget(dt, now);
+    updateAsteroids(dt);
+    updateFocusCamera();
+
+    controls.update();
+    renderer.render(scene, camera);
+    updateFPS(now);
+}
+
+// ---------------------------------------------------------------------------
+// Control wiring (buttons + server actions)
+// ---------------------------------------------------------------------------
+function wireControls() {
+    getElement('play-pause')?.addEventListener('click', async () => {
+        const btn = getElement('play-pause');
+        const paused = btn?.textContent === 'Pause';
+        if (btn) btn.textContent = paused ? 'Resume' : 'Pause';
+        await postControl(paused ? '/solar-system/pause' : '/solar-system/resume');
     });
 
     getElement('reset')?.addEventListener('click', () => {
         postControl('/solar-system/reset');
     });
 
-    getElement('speed-slider')?.addEventListener('input', (e) => {
-        postControl('/solar-system/speed', { speed: parseFloat(e.target.value) });
+    getElement('reset-view')?.addEventListener('click', () => {
+        startResetViewTween();
     });
 
-    getElement('zoom-slider')?.addEventListener('input', (e) => {
-        const zoom = parseFloat(e.target.value);
-        if (Number.isFinite(zoom)) {
-            camera.position.set(0, BASE_CAMERA_DISTANCE * zoom, 0);
-        }
+    getElement('speed-slider')?.addEventListener('input', (event) => {
+        const speed = parseFloat(event.target.value);
+        if (Number.isFinite(speed)) postControl('/solar-system/speed', { speed });
     });
 
     window.addEventListener('resize', () => {
+        if (!camera || !renderer) return;
         camera.aspect = window.innerWidth / window.innerHeight;
         camera.updateProjectionMatrix();
         renderer.setSize(window.innerWidth, window.innerHeight);
     });
-
-    // Animation loop
-    let lastStatePoll = 0;
-
-    function setStatus(message) {
-        const statusEl = getElement('status');
-        if (!statusEl) return;
-        if (message) {
-            statusEl.textContent = message;
-            statusEl.style.display = 'block';
-        } else {
-            statusEl.style.display = 'none';
-        }
-    }
-
-    async function animate() {
-        requestAnimationFrame(() => animate().catch(err => console.error('Animation loop error:', err)));
-        updateFPS();
-
-        const now = performance.now();
-        if (now - lastStatePoll >= STATE_POLL_INTERVAL_MS) {
-            lastStatePoll = now;
-            try {
-                const response = await fetch(STATE_URL);
-                if (response.ok) {
-                    const data = await response.json();
-                    applyState(data);
-                    setStatus(null);
-                } else {
-                    console.error(`Failed to fetch state: ${response.status}`);
-                    setStatus('Server offline — retrying…');
-                }
-            } catch (error) {
-                console.error('Error fetching state:', error);
-                setStatus('Server offline — retrying…');
-            }
-        }
-
-        renderer.render(scene, camera);
-    }
-
-    animate().catch(error => console.error('Animation loop failed:', error));
-
-    // Hide the loading overlay once the scene is running; the sim-time shows
-    // plain "…" until the first state poll arrives.
-    if (loadingEl) loadingEl.style.display = 'none';
 }
 
-// Start the simulation
-init().catch(error => {
-    console.error('Failed to initialize:', error);
-    const loadingEl = document.getElementById('loading');
-    if (loadingEl) {
-        loadingEl.textContent = 'Failed to load the simulation. See console for details.';
-        loadingEl.style.display = 'flex';
-        loadingEl.style.color = '#f66';
+async function postControl(url, body) {
+    try {
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        if (!response.ok) console.warn(`Control request failed: ${url} (${response.status})`);
+    } catch (error) {
+        console.warn(`Control request failed: ${url}`, error.message || error);
     }
-});
+}
+
+// Read-only observability handle for debugging and E2E assertions.
+window.__solar = {
+    get camera() { return camera; },
+    get controls() { return controls; },
+    get follow() { return state.follow?.name ?? null; },
+    get hovered() { return state.hovered?.name ?? null; },
+    get builtOnce() { return state.builtOnce; },
+    get asteroidMesh() { return state.asteroidMesh; },
+    get desiredTarget() { return state.desiredTarget ? { x: state.desiredTarget.x, y: state.desiredTarget.y, z: state.desiredTarget.z } : null; },
+    get desiredZoomRadius() { return state.desiredZoomRadius; },
+    get pointerPos() { return state.pointerPos; },
+    get lastWheelEventAt() { return state.lastWheelEventAt; },
+    get project() { return (x, y, z) => {
+        const v = new THREE.Vector3(x, y, z);
+        v.project(camera);
+        const rect = renderer.domElement.getBoundingClientRect();
+        return { x: (v.x + 1) / 2 * rect.width, y: (1 - v.y) / 2 * rect.height };
+    }; },
+};
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+showLoading('Loading scene…');
+animate();

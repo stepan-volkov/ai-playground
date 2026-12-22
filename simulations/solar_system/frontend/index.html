@@ -11,20 +11,29 @@
             padding: 0;
             box-sizing: border-box;
         }
-        
+
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
             background: #000;
             color: #fff;
             overflow: hidden;
         }
-        
+
         #canvas-container {
             width: 100vw;
             height: 100vh;
             position: relative;
         }
-        
+
+        #canvas-container canvas {
+            display: block;
+            cursor: grab;
+        }
+
+        #canvas-container canvas:active {
+            cursor: grabbing;
+        }
+
         #hud {
             position: absolute;
             top: 20px;
@@ -35,7 +44,7 @@
             align-items: flex-start;
             pointer-events: none;
         }
-        
+
         .hud-panel {
             background: rgba(0, 0, 0, 0.7);
             backdrop-filter: blur(10px);
@@ -44,45 +53,47 @@
             padding: 16px;
             pointer-events: auto;
             box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+            max-width: 280px;
         }
-        
+
         #fps-counter {
             position: absolute;
             top: 20px;
             right: 20px;
             background: rgba(0, 0, 0, 0.7);
             backdrop-filter: blur(10px);
-            border: 1px solid rgba(0, 255, 0, 0.3);
+            border: 1px solid rgba(255, 255, 255, 0.2);
             border-radius: 8px;
             padding: 10px 16px;
             font-family: 'Courier New', monospace;
             font-size: 14px;
-            color: #00ff00;
+            color: #4CAF50;
             text-align: center;
             min-width: 80px;
             display: block;
         }
-        
+
         .control-group {
             margin-bottom: 12px;
         }
-        
+
         label {
             display: block;
             margin-bottom: 4px;
             font-size: 12px;
             color: #aaa;
         }
-        
+
         input[type="range"] {
             width: 100%;
             height: 6px;
             -webkit-appearance: none;
+            appearance: none;
             background: rgba(255, 255, 255, 0.2);
             border-radius: 3px;
             outline: none;
         }
-        
+
         input[type="range"]::-webkit-slider-thumb {
             -webkit-appearance: none;
             width: 16px;
@@ -91,35 +102,70 @@
             border-radius: 50%;
             cursor: pointer;
         }
-        
+
+        input[type="range"]::-moz-range-thumb {
+            width: 16px;
+            height: 16px;
+            background: #4CAF50;
+            border-radius: 50%;
+            cursor: pointer;
+            border: none;
+        }
+
+        .button-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 4px;
+        }
+
         button {
             background: linear-gradient(135deg, #4CAF50, #45a049);
             border: none;
             border-radius: 8px;
-            padding: 10px 20px;
+            padding: 10px 16px;
             color: white;
-            font-size: 14px;
+            font-size: 13px;
             cursor: pointer;
-            transition: all 0.3s ease;
-            margin-right: 8px;
-            margin-bottom: 8px;
+            transition: all 0.2s ease;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
         }
-        
+
         button:hover {
-            background: linear-gradient(135deg, #66bb6a, #558b2f);
+            background: linear-gradient(135deg, #66bb6a, #4caf50);
             transform: translateY(-2px);
         }
-        
+
+        button:focus-visible {
+            outline: 2px solid #FCD34D;
+            outline-offset: 2px;
+        }
+
         button:active {
             transform: translateY(0);
         }
-        
-        .planet-info {
-            margin-top: 8px;
-            font-size: 12px;
-            color: #888;
+
+        #reset-view {
+            background: linear-gradient(135deg, #3B7DD8, #2F5FAD);
+            font-weight: 600;
         }
-        
+
+        #reset-view:hover {
+            background: linear-gradient(135deg, #4d8ae0, #3a6cc0);
+        }
+
+        .planet-info {
+            margin-top: 10px;
+            font-size: 12px;
+            color: #cfd6e4;
+            line-height: 1.6;
+        }
+
+        .planet-info strong {
+            color: #FCD34D;
+            font-weight: 600;
+        }
+
         #loading {
             position: absolute;
             top: 50%;
@@ -128,6 +174,8 @@
             font-size: 24px;
             color: #4CAF50;
             z-index: 10;
+            text-align: center;
+            width: min(90vw, 420px);
         }
 
         #status {
@@ -149,39 +197,39 @@
 </head>
 <body>
     <div id="canvas-container">
-        <div id="loading">Loading...</div>
+        <div id="loading">Loading…</div>
         <div id="hud">
             <div class="hud-panel">
-                <h3 style="margin-bottom: 12px;">Controls</h3>
+                <h3 style="margin-bottom: 10px; letter-spacing: 0.5px;">Solar System</h3>
                 <div class="control-group">
-                    <label>Simulation Speed</label>
+                    <label for="speed-slider">Simulation Speed</label>
                     <input type="range" id="speed-slider" min="0" max="10" step="0.1" value="1">
                 </div>
-                <div class="control-group">
-                    <label>Camera Zoom</label>
-                    <input type="range" id="zoom-slider" min="0.1" max="5" step="0.1" value="1">
-                </div>
-                <div>
+                <div class="button-row">
                     <button id="play-pause">Pause</button>
-                    <button id="reset">Reset</button>
+                    <button id="reset">Reset Sim</button>
+                    <button id="reset-view" title="Reset camera to overview (R)">Reset View</button>
                 </div>
                 <div class="planet-info">
+                    <p>Tracking: <strong id="tracking">none</strong></p>
                     <p>Sim Time: <span id="sim-time">0.00</span>s</p>
                     <p>FPS: <span id="fps">0</span></p>
+                    <p style="margin-top:8px;color:#8898b0;font-size:11px;">Drag to orbit &middot; scroll to zoom toward cursor &middot; click a body to follow</p>
                 </div>
             </div>
         </div>
         <div id="fps-counter">FPS: 0</div>
         <div id="status" role="alert" aria-live="polite"></div>
     </div>
-    
+
     <script type="importmap">
     {
         "imports": {
-            "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
         }
     }
     </script>
-    <script type="module" src="/solar-system/frontend/src/index.js?v=1&reload=true&ts=1"></script>
+    <script type="module" src="/solar-system/frontend/src/index.js?v=2&reload=true&ts=1"></script>
 </body>
 </html>
