@@ -1,7 +1,7 @@
-"""HTTP integration tests for the ragdoll simulation endpoints.
+"""HTTP integration tests for the V2 ragdoll endpoints.
 
 Boots the shared server in light mode on an ephemeral port (SOLAR_LIGHT_TEST=1)
-and verifies /ragdoll and /solar-system work side by side.
+and verifies /ragdoll endpoints work side by side with /solar-system.
 """
 
 import os
@@ -23,6 +23,8 @@ REPO_ROOT = os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))
     )
 )
+
+ARENA_NAMES = ['staircase-ramp', 'wall-gauntlet', 'pendulum-course']
 
 
 def _ephemeral_port():
@@ -138,22 +140,34 @@ class TestIndexAndFrontend:
         assert resp.status_code == 200
         assert '/ragdoll/state' in resp.text
 
+    def test_frontend_served_assets_and_controls(self, server):
+        resp = _get(server, '/')
+        assert 'id="arena-select"' in resp.text
+        assert 'id="helmet-toggle"' in resp.text
+        assert 'id="damage-card"' in resp.text
+
 
 class TestState:
     def test_state_schema(self, server):
         data = _state(server)
         for key in (
-            'sim_time', 'paused', 'speed', 'launched', 'settled', 'preset',
-            'preview', 'ground_y', 'launcher', 'nodes', 'bonds', 'segments',
-            'telemetry',
+            'sim_time', 'paused', 'speed', 'launched', 'settled', 'helmet',
+            'arena', 'preset', 'preview', 'ground_y', 'launcher',
+            'nodes', 'bonds', 'segments', 'obstacles', 'damage',
+            'damage_report', 'stats', 'telemetry',
         ):
             assert key in data
         assert data['paused'] is False
         assert data['speed'] == 1.0
         assert data['launched'] is False
+        assert data['helmet'] is True
         assert data['ground_y'] == 0.0
         assert set(data['preset']) == {'angle_deg', 'power_mps', 'spin_rads'}
-        assert len(data['nodes']) == 12
+        assert data['arena']['name'] == 'staircase-ramp'
+        assert data['arena']['label']
+        assert 'counts' in data['arena']
+        assert set(data['arena']['counts']) == {'obbs', 'spinners', 'props', 'walls'}
+        assert len(data['nodes']) == 19
         assert len(data['bonds']) == len(BONES)
         assert len(data['segments']) == len(BONES)
         node_names = {n['name'] for n in data['nodes']}
@@ -164,6 +178,20 @@ class TestState:
             assert node['y'] >= node['r']
         assert data['preview']  # not launched yet: preview arc present
         assert data['telemetry']['height'] >= 0.0
+
+    def test_damage_report_present_and_complete(self, server):
+        data = _state(server)
+        report = data['damage_report']
+        for key in (
+            'total_score', 'peak_g', 'distance', 'obstacles_smashed',
+            'settled', 'launched', 'per_limb', 'conditions',
+        ):
+            assert key in report
+        assert report['launched'] is False
+        assert report['settled'] is False
+        assert report['total_score'] == 0.0
+        assert len(report['per_limb']) == 7
+        assert len(report['conditions']) == 7
 
     def test_state_advances_over_time(self, server):
         _post(server, {'action': 'launch'})
@@ -213,6 +241,40 @@ class TestControl:
         })
         assert resp.status_code == 400
 
+    def test_set_arena_rejected_unknown_name(self, server):
+        resp = _post(server, {'action': 'set_arena', 'name': 'nope'})
+        assert resp.status_code == 400
+
+    def test_set_arena_rejected_non_string(self, server):
+        resp = _post(server, {'action': 'set_arena', 'name': 42})
+        assert resp.status_code == 400
+
+    def test_set_helmet_rejects_non_bool(self, server):
+        resp = _post(server, {'action': 'set_helmet', 'helmet': 'yes'})
+        assert resp.status_code == 400
+        resp = _post(server, {'action': 'set_helmet', 'helmet': True})
+        assert resp.status_code == 200
+        assert resp.json()['helmet'] is True
+
+    def test_arena_switch_resets_state_and_damage(self, server):
+        _post(server, {'action': 'launch'})
+        time.sleep(0.4)
+        resp = _post(server, {'action': 'set_arena', 'name': 'wall-gauntlet'})
+        assert resp.status_code == 200
+        assert resp.json()['arena'] == 'wall-gauntlet'
+        data = _state(server)
+        assert data['sim_time'] == 0.0
+        assert data['launched'] is False
+        assert data['sim_time'] == 0.0
+        assert data['arena']['name'] == 'wall-gauntlet'
+        assert data['arena']['counts']['walls'] == 3
+        assert data['arena']['counts']['props'] == 1
+        assert data['arena']['counts']['obbs'] == 1
+        assert data['damage_report']['total_score'] == 0.0
+        for node in data['nodes']:
+            assert data['damage'][node['name']]['impulse'] == 0.0
+        _post(server, {'action': 'set_arena', 'name': 'staircase-ramp'})
+
     def test_launch_then_state_records_it(self, server):
         resp = _post(server, {'action': 'launch'})
         assert resp.status_code == 200
@@ -222,6 +284,34 @@ class TestControl:
         assert data['launched'] is True
         assert data['preview'] == []
         assert data['telemetry']['max_height'] > 0.0
+
+    def test_launch_honors_preset_override_in_payload(self, server):
+        resp = _post(server, {
+            'action': 'launch',
+            'angle_deg': 55.0,
+            'power_mps': 30.0,
+            'spin_rads': 3.0,
+        })
+        assert resp.status_code == 200
+        assert resp.json()['preset'] == {
+            'angle_deg': 55.0,
+            'power_mps': 30.0,
+            'spin_rads': 3.0,
+        }
+        data = _state(server)
+        assert data['preset'] == {
+            'angle_deg': 55.0,
+            'power_mps': 30.0,
+            'spin_rads': 3.0,
+        }
+        assert data['launched'] is True
+
+    def test_launch_with_invalid_preset_rejected(self, server):
+        resp = _post(server, {
+            'action': 'launch',
+            'angle_deg': 120.0,
+        })
+        assert resp.status_code == 400
 
     def test_pause_resume_round_trip(self, server):
         _post(server, {'action': 'launch'})

@@ -33,12 +33,11 @@
             position: absolute;
             top: 16px;
             left: 16px;
-            right: 16px;
             display: flex;
-            justify-content: space-between;
             align-items: flex-start;
-            pointer-events: none;
             gap: 12px;
+            pointer-events: none;
+            max-width: 34rem;
         }
 
         .hud-panel {
@@ -70,6 +69,24 @@
             font-size: 12px;
             color: #b6c1d4;
         }
+
+        select, input[type="checkbox"] {
+            font: inherit;
+        }
+
+        select {
+            width: 100%;
+            background: rgba(255, 255, 255, 0.10);
+            border: 1px solid rgba(255, 255, 255, 0.24);
+            color: #e6e9f0;
+            border-radius: 8px;
+            padding: 7px 10px;
+            font-size: 13px;
+            outline: none;
+            cursor: pointer;
+        }
+
+        select:focus-visible { outline: 2px solid #FCD34D; outline-offset: 2px; }
 
         .value-row {
             display: flex;
@@ -105,6 +122,23 @@
             border-radius: 50%;
             cursor: pointer;
             border: none;
+        }
+
+        .checkbox-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin: 6px 0 10px;
+            font-size: 13px;
+            color: #cfd8ec;
+            cursor: pointer;
+        }
+
+        .checkbox-row input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            accent-color: #FCD34D;
+            cursor: pointer;
         }
 
         .button-row {
@@ -165,10 +199,17 @@
 
         .telemetry-grid .value { color: #FCD34D; text-align: right; }
 
+        .arena-caption {
+            font-size: 11px;
+            color: #8d98ad;
+            margin-top: -6px;
+            margin-bottom: 8px;
+        }
+
         #fps-counter {
             position: absolute;
-            top: 16px;
-            right: 16px;
+            bottom: 16px;
+            left: 16px;
             background: rgba(10, 14, 24, 0.78);
             backdrop-filter: blur(10px);
             border: 1px solid rgba(255, 255, 255, 0.16);
@@ -181,33 +222,143 @@
             pointer-events: none;
         }
 
-        .switch-row {
+        .damage-card {
+            position: absolute;
+            top: 16px;
+            right: 16px;
+            bottom: 16px;
+            width: 320px;
+            background: rgba(10, 14, 24, 0.92);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            border-radius: 14px;
+            box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55);
+            z-index: 20;
             display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            pointer-events: auto;
+        }
+
+        .damage-card[hidden] { display: none; }
+
+        .damage-card header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
             gap: 8px;
-            margin-top: 12px;
-            border-top: 1px solid rgba(255, 255, 255, 0.12);
-            padding-top: 10px;
+            padding: 14px 16px 10px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.12);
         }
 
-        .switch-row a {
-            flex: 1;
-            text-align: center;
-            background: rgba(255, 255, 255, 0.08);
-            border: 1px solid rgba(255, 255, 255, 0.16);
-            border-radius: 8px;
-            color: #cfd8ec;
-            text-decoration: none;
-            padding: 8px 10px;
-            font-size: 12px;
-            font-weight: 600;
-        }
-
-        .switch-row a:hover { color: #FCD34D; border-color: rgba(252, 211, 77, 0.45); }
-
-        .switch-row a[aria-current="page"] {
-            background: rgba(252, 211, 77, 0.16);
-            border-color: rgba(252, 211, 77, 0.5);
+        .damage-card header h2 {
+            font-size: 15px;
+            letter-spacing: 0.5px;
             color: #FCD34D;
+            margin: 0;
+        }
+
+        .damage-card header p {
+            font-size: 11px;
+            color: #8d98ad;
+            margin-top: 2px;
+        }
+
+        .damage-card .close-btn {
+            background: rgba(255, 255, 255, 0.10);
+            border-radius: 6px;
+            padding: 3px 8px;
+            font-size: 14px;
+            line-height: 1;
+            box-shadow: none;
+        }
+
+        .damage-card .close-btn:hover { background: rgba(255, 255, 255, 0.20); transform: none; }
+
+        .damage-card .stats-row {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+            padding: 12px 16px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+        }
+
+        .damage-card .stat {
+            text-align: center;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 8px;
+            padding: 8px 4px;
+        }
+
+        .damage-card .stat .num {
+            font-family: 'Courier New', monospace;
+            font-size: 17px;
+            font-weight: 700;
+            color: #FCD34D;
+        }
+
+        .damage-card .stat .lbl {
+            font-size: 9px;
+            letter-spacing: 0.4px;
+            text-transform: uppercase;
+            color: #8d98ad;
+            margin-top: 3px;
+        }
+
+        .damage-card .limb-list {
+            flex: 1;
+            overflow-y: auto;
+            padding: 10px 12px;
+        }
+
+        .damage-card .limb {
+            display: grid;
+            grid-template-columns: 1fr auto;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 8px;
+            border-radius: 8px;
+            margin-bottom: 4px;
+            background: rgba(255, 255, 255, 0.04);
+        }
+
+        .damage-card .limb .zone { font-size: 12px; color: #cfd8ec; font-weight: 600; }
+
+        .damage-card .limb .nodes-count { font-size: 9px; color: #7d879c; text-transform: uppercase; letter-spacing: 0.4px; }
+
+        .badge {
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+            padding: 3px 8px;
+            border-radius: 999px;
+            white-space: nowrap;
+        }
+
+        .badge-0 { background: rgba(108, 200, 130, 0.18); color: #6CC882; border: 1px solid rgba(108, 200, 130, 0.45); }
+        .badge-1 { background: rgba(251, 191, 36, 0.16); color: #FBBF24; border: 1px solid rgba(251, 191, 36, 0.45); }
+        .badge-2 { background: rgba(249, 115, 22, 0.16); color: #F97316; border: 1px solid rgba(249, 115, 22, 0.45); }
+        .badge-3 { background: rgba(239, 68, 68, 0.18); color: #EF4444; border: 1px solid rgba(239, 68, 68, 0.5); }
+
+        .damage-card footer {
+            padding: 12px 16px;
+            border-top: 1px solid rgba(255, 255, 255, 0.12);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .damage-card footer button {
+            width: 100%;
+            padding: 11px;
+            font-size: 14px;
+        }
+
+        .damage-card .disclaimer {
+            font-size: 10px;
+            color: #7d879c;
+            text-align: center;
         }
 
         #status {
@@ -246,6 +397,15 @@
             <div class="hud-panel">
                 <h3>Ragdoll Launch &amp; Fall</h3>
                 <div class="control-group">
+                    <label for="arena-select">Arena</label>
+                    <select id="arena-select" aria-label="Arena preset">
+                        <option value="staircase-ramp">Staircase &amp; Ramp</option>
+                        <option value="wall-gauntlet">Breakable Wall Gauntlet</option>
+                        <option value="pendulum-course">Spinning Pendulum Course</option>
+                    </select>
+                    <div class="arena-caption" id="arena-caption"></div>
+                </div>
+                <div class="control-group">
                     <label for="angle">Launch Angle</label>
                     <input type="range" id="angle" min="10" max="80" step="1" value="45">
                     <div class="value-row"><span>10°</span><span id="angle-value">45°</span><span>80°</span></div>
@@ -260,6 +420,10 @@
                     <input type="range" id="spin" min="-8" max="8" step="0.5" value="0">
                     <div class="value-row"><span>-8 rad/s</span><span id="spin-value">0.0 rad/s</span><span>+8 rad/s</span></div>
                 </div>
+                <label class="checkbox-row" for="helmet-toggle">
+                    <input type="checkbox" id="helmet-toggle" checked>
+                    Helmet / visor
+                </label>
                 <div class="button-row" role="group" aria-label="Simulation controls">
                     <button id="launch">Launch</button>
                     <button id="play-pause" class="secondary">Pause</button>
@@ -268,6 +432,7 @@
                 <div class="button-row" role="group" aria-label="Simulation speed">
                     <button id="speed-slow" class="ghost" title="0.25x slow motion">Slow-Mo 0.25x</button>
                     <button id="speed-normal" class="ghost" title="1.0x normal speed">Play 1.0x</button>
+                    <button id="report-toggle" class="ghost" title="Toggle the damage report">Report</button>
                 </div>
                 <div class="telemetry-grid" aria-label="Telemetry">
                     <span class="label">Sim Time</span><span class="value" id="telemetry-time">0.00 s</span>
@@ -277,13 +442,31 @@
                     <span class="label">Distance</span><span class="value" id="telemetry-distance">0.00 m</span>
                     <span class="label">State</span><span class="value" id="telemetry-state">Ready</span>
                 </div>
-                <div class="switch-row" aria-label="Switch simulation">
-                    <a href="/solar-system/">Solar System</a>
-                    <a href="/ragdoll/" aria-current="page">Ragdoll</a>
-                </div>
             </div>
         </div>
+
         <div id="fps-counter">FPS: --</div>
+
+        <aside id="damage-card" class="damage-card" hidden aria-label="Post-launch damage report">
+            <header>
+                <div>
+                    <h2>Post-Launch Damage Report</h2>
+                    <p id="damage-caption">Settled — inspect the injury breakdown.</p>
+                </div>
+                <button class="close-btn" id="damage-close" aria-label="Dismiss damage report" title="Dismiss">×</button>
+            </header>
+            <div class="stats-row">
+                <div class="stat"><div class="num" id="damage-score">0.0</div><div class="lbl">Total Score</div></div>
+                <div class="stat"><div class="num" id="damage-peak-g">0.0 g</div><div class="lbl">Peak G-Force</div></div>
+                <div class="stat"><div class="num" id="damage-smashed">0</div><div class="lbl">Obstacles Smashed</div></div>
+            </div>
+            <div class="limb-list" id="damage-limb-list"></div>
+            <footer>
+                <button id="damage-relaunch">Relaunch</button>
+                <span class="disclaimer" id="damage-disclaimer">Damage is cumulative per zone.</span>
+            </footer>
+        </aside>
+
         <div id="status" role="alert"></div>
     </div>
     <script type="module" src="/ragdoll/frontend/src/index.js"></script>

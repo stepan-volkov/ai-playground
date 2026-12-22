@@ -10,6 +10,7 @@ import threading
 
 from flask import Blueprint, jsonify, request, send_from_directory
 
+from simulations.ragdoll.backend.arenas import get_arena_names
 from simulations.ragdoll.backend.simulation import (
     MAX_SPEED,
     MIN_SPEED,
@@ -63,7 +64,7 @@ def init_simulation():
 
 @ragdoll_bp.route('/control', methods=['POST'])
 def control():
-    """Handle user actions: set_preset, launch, pause, resume, speed, reset."""
+    """Handle user actions: presets, arena, helmet, launch, pause, speed, reset."""
     data = request.get_json(silent=True) or {}
     action = data.get('action')
 
@@ -76,8 +77,39 @@ def control():
             ragdoll_sim.set_preset(preset)
         return jsonify({'preset': ragdoll_sim.preset})
 
+    if action == 'set_arena':
+        name = data.get('name')
+        if not isinstance(name, str):
+            return jsonify({'error': 'set_arena requires a string "name"'}), 400
+        with state_lock:
+            try:
+                ragdoll_sim.set_arena(name)
+            except ValueError as exc:
+                return jsonify({'error': str(exc)}), 400
+            ragdoll_state['sim_time'] = 0.0
+            ragdoll_state['paused'] = False
+            ragdoll_state['speed'] = 1.0
+        return jsonify({
+            'arena': ragdoll_sim.arena_name,
+            'label': ragdoll_sim.physics.arena['label'],
+        })
+
+    if action == 'set_helmet':
+        helmet = data.get('helmet')
+        if not isinstance(helmet, bool):
+            return jsonify({'error': 'set_helmet requires a boolean "helmet"'}), 400
+        with state_lock:
+            ragdoll_sim.set_helmet(helmet)
+        return jsonify({'helmet': ragdoll_sim.helmet})
+
     if action == 'launch':
         with state_lock:
+            if any(k in data for k in ('angle_deg', 'power_mps', 'spin_rads')):
+                try:
+                    merged = {**ragdoll_sim.preset, **data}
+                    ragdoll_sim.set_preset(clamp_preset(merged))
+                except ValueError as exc:
+                    return jsonify({'error': str(exc)}), 400
             preset = ragdoll_sim.launch()
         return jsonify({'launched': True, 'preset': preset})
 

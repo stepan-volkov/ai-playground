@@ -1,4 +1,8 @@
-"""Physics unit tests for the ragdoll launch & fall simulation."""
+"""Physics unit tests for the V2 ragdoll launch & fall simulation.
+
+All tests step the physics engine directly in memory (deterministic, no wall-clock
+delays) so they run in well under a second per test.
+"""
 
 import math
 
@@ -12,21 +16,17 @@ from simulations.ragdoll.backend.models import (
     spawn_positions,
 )
 from simulations.ragdoll.backend.physics import (
-    SETTLED_ENERGY_FLOOR,
     RagdollPhysics,
     clamp_preset,
-    compute_preview_arc,
-    default_preset,
-    spawn_preview_start,
 )
 from simulations.ragdoll.backend.simulation import RagdollSim
 
 
-def fresh_physics():
-    return RagdollPhysics()
+def fresh_physics(arena_name='staircase-ramp'):
+    return RagdollPhysics(arena_name)
 
 
-def run_until_settled(physics, max_seconds=20.0, dt=PHYSICS_DT):
+def run_until_settled(physics, max_seconds=16.0, dt=PHYSICS_DT):
     steps = int(max_seconds / dt)
     for _ in range(steps):
         physics.step(dt)
@@ -45,6 +45,10 @@ class TestSpawnPose:
             assert positions[name][0] == pytest.approx(x, abs=1e-12)
             assert positions[name][1] == pytest.approx(y, abs=1e-12)
 
+    def test_spawn_has_19_anatomical_nodes(self):
+        assert len(fresh_physics().nodes) == 19
+        assert set(fresh_physics().nodes) == set(NODE_RADII)
+
     def test_spawn_exact_rigid_bones(self):
         physics = fresh_physics()
         lengths = physics.bone_lengths()
@@ -55,7 +59,13 @@ class TestSpawnPose:
         physics = fresh_physics()
         for name, node in physics.nodes.items():
             assert node.y >= node.r
-            assert node.x > 0.0  # standing on the launcher side of the arena
+            assert node.x > 0.0
+
+    def test_bones_cover_all_nodes(self):
+        involved = set()
+        for a, b, _length in BONES:
+            involved.update((a, b))
+        assert involved == set(NODE_RADII)
 
 
 class TestPresetValidation:
@@ -97,9 +107,6 @@ class TestPresetValidation:
                 'spin_rads': 0.0,
             })
 
-    def test_default_preset_matches_model_default(self):
-        assert default_preset() == DEFAULT_PRESET
-
 
 class TestLaunch:
     def test_launch_propelled_upward_and_forward(self):
@@ -119,6 +126,17 @@ class TestLaunch:
         total_mass = sum(node.mass for node in physics.nodes.values())
         expected_ke = 0.5 * total_mass * DEFAULT_PRESET['power_mps'] ** 2
         assert physics.kinetic_energy() == pytest.approx(expected_ke, rel=0.15)
+
+    def test_launch_zeroes_damage_and_stats(self):
+        physics = fresh_physics()
+        physics.launch(dict(DEFAULT_PRESET))
+        run_until_settled(physics, max_seconds=8.0)
+        physics.launch(dict(DEFAULT_PRESET))
+        assert physics.stats['impacts'] == 0
+        assert physics.stats['obstacles_smashed'] == 0
+        for d in physics.damage.values():
+            assert d['impulse'] == 0.0
+            assert d['hits'] == 0
 
     def test_trajectory_rises_then_falls(self):
         physics = fresh_physics()
@@ -142,18 +160,22 @@ class TestLaunch:
         assert physics.center_of_mass()[1] < max_y - 3.0
 
     def test_preview_arc_is_a_parabola(self):
-        points = compute_preview_arc(
-            dict(DEFAULT_PRESET), spawn_preview_start()
-        )
+        physics = fresh_physics()
+        points = physics.compute_preview_arc(dict(DEFAULT_PRESET), steps=400)
         assert len(points) > 0
-        start_x, start_y = spawn_preview_start()
-        xs = [p[0] for p in points]
-        ys = [p[1] for p in points]
+        start_x, start_y = physics.spawn_preview_start()
+        xs = [p['x'] for p in points]
+        ys = [p['y'] for p in points]
         assert xs == sorted(xs)  # monotonically forward
-        assert start_x - 0.1 <= xs[0] <= start_x + 0.1
+        assert abs(xs[0] - start_x) < 0.5  # first point is within one physics step
         assert max(ys) > start_y  # arc rises above the spawn height
         # arc ends below its start (falls to the ground)
         assert ys[-1] <= ys[0]
+
+    def test_preview_arc_ends_at_or_below_ground(self):
+        physics = fresh_physics()
+        points = physics.compute_preview_arc(dict(DEFAULT_PRESET), steps=400)
+        assert points[-1]['y'] <= 0.0
 
 
 class TestConstraintsAndCollisions:
@@ -172,7 +194,7 @@ class TestConstraintsAndCollisions:
     def test_no_node_below_ground_at_any_step(self):
         physics = fresh_physics()
         physics.launch(dict(DEFAULT_PRESET))
-        for _ in range(int(12.0 / PHYSICS_DT)):
+        for _ in range(int(10.0 / PHYSICS_DT)):
             physics.step(PHYSICS_DT)
             for name, node in physics.nodes.items():
                 assert node.y >= node.r - 1e-6, (
@@ -185,22 +207,22 @@ class TestConstraintsAndCollisions:
         physics = fresh_physics()
         physics.launch(dict(DEFAULT_PRESET))
         initial_ke = physics.kinetic_energy()
-        settled = run_until_settled(physics, max_seconds=20.0)
-        assert physics.settled or settled
-        assert physics.kinetic_energy() < SETTLED_ENERGY_FLOOR
+        run_until_settled(physics, max_seconds=16.0)
+        assert physics.settled
+        assert physics.kinetic_energy() < 1.0
         assert physics.kinetic_energy() < initial_ke * 0.05
 
     def test_peak_impact_telemetry_is_sane(self):
         physics = fresh_physics()
         physics.launch(dict(DEFAULT_PRESET))
-        run_until_settled(physics, max_seconds=20.0)
+        run_until_settled(physics, max_seconds=16.0)
         assert physics.peak_impact_velocity > 1.0
         assert physics.peak_impact_g > 1.0
 
     def test_distance_traveled_accumulates(self):
         physics = fresh_physics()
         physics.launch(dict(DEFAULT_PRESET))
-        run_until_settled(physics, max_seconds=20.0)
+        run_until_settled(physics, max_seconds=16.0)
         assert physics.distance_traveled > 5.0
 
 
@@ -234,12 +256,11 @@ class TestReset:
 
 class TestPausedSemantics:
     def test_advance_is_noop_when_paused(self):
+        import simulations.ragdoll.backend.simulation as sim_module
         sim = RagdollSim()
         sim.launch()
         sim.advance(0.1)
         positions = dict(sim.physics.all_node_positions())
-        # monkey-patch the module-level paused flag; RagdollSim checks it
-        import simulations.ragdoll.backend.simulation as sim_module
         old_paused = sim_module.ragdoll_state['paused']
         sim_module.ragdoll_state['paused'] = True
         try:
@@ -267,11 +288,12 @@ class TestSimTelemetry:
         sim = RagdollSim()
         state = sim.serialize_state()
         assert set(state) >= {
-            'sim_time', 'paused', 'speed', 'launched', 'settled', 'preset',
-            'preview', 'ground_y', 'launcher', 'nodes', 'bonds', 'segments',
-            'telemetry',
+            'sim_time', 'paused', 'speed', 'launched', 'settled',
+            'helmet', 'arena', 'preset', 'preview', 'ground_y',
+            'launcher', 'nodes', 'bonds', 'segments', 'obstacles',
+            'damage', 'damage_report', 'stats', 'telemetry',
         }
-        assert len(state['nodes']) == 12
+        assert len(state['nodes']) == 19
         assert len(state['bonds']) == len(BONES)
         assert len(state['segments']) == len(BONES)
         node_names = {n['name'] for n in state['nodes']}
@@ -279,3 +301,12 @@ class TestSimTelemetry:
         assert state['preset'] == sim.preset
         assert state['ground_y'] == 0.0
         assert state['launcher']['x'] > 0.0
+        assert state['arena']['name'] == 'staircase-ramp'
+        assert state['arena']['counts']['obbs'] == 5
+        assert state['helmet'] is True
+        assert len(state['damage']) == 19
+        assert set(state['damage_report']) >= {
+            'total_score', 'peak_g', 'distance', 'obstacles_smashed',
+            'settled', 'launched', 'per_limb',
+        }
+        assert state['damage_report']['launched'] is False

@@ -5,7 +5,7 @@
 PORT ?= 5000
 
 # Bare `make` runs the full unit/integration suite (no browser e2e).
-.PHONY: test test solar-system ragdoll end-to-end run solar-system ragdoll install generate-textures lint format check-imports check
+.PHONY: test test-ragdoll test-solar-system test solar-system ragdoll end-to-end run solar-system ragdoll install generate-textures lint format check-imports check
 
 # -----------------------------------------------------------------------------
 # make test                           all unit/integration tests (no e2e)
@@ -13,6 +13,8 @@ PORT ?= 5000
 # make test ragdoll                   ragdoll unit/integration tests
 # make test end-to-end                all browser end-to-end tests
 # make test end-to-end solar-system   solar-system browser end-to-end tests
+# make test-ragdoll                   ragdoll unit/integration tests (direct target)
+# make test-solar-system              solar-system unit/integration tests (direct target)
 # Selector targets are no-ops so nothing runs twice or starts a server.
 # -----------------------------------------------------------------------------
 test:
@@ -28,6 +30,15 @@ test:
 			echo "Usage: make test | make test solar-system | make test ragdoll | make test end-to-end | make test end-to-end solar-system"; \
 			exit 1 ;; \
 	esac
+
+# Direct per-simulation test targets (no multi-goal trickery).
+test-ragdoll:
+	@echo "Running ragdoll tests"
+	SOLAR_LIGHT_TEST=1 python3 -m pytest tests/ragdoll/ -v
+
+test-solar-system:
+	@echo "Running solar-system tests"
+	SOLAR_LIGHT_TEST=1 python3 -m pytest tests/solar_system/ -v
 
 # Install dependencies
 install:
@@ -79,5 +90,5 @@ check: lint check-imports
 # Catch-all for unknown targets: fail clearly.
 %:
 	@echo "Unknown target: '$@'"; \
-	echo "Usage: make test [solar-system|ragdoll|end-to-end|end-to-end solar-system] | make run [solar-system|ragdoll] | make install | make lint | make format | make check-imports | make check | make generate-textures"; \
+	echo "Usage: make test [solar-system|ragdoll|end-to-end|end-to-end solar-system] | make test-ragdoll | make test-solar-system | make run [solar-system|ragdoll] | make install | make lint | make format | make check-imports | make check | make generate-textures"; \
 	exit 1

@@ -26,10 +26,11 @@ A server-heavy, thin-client architecture for browser-based simulations.
 │   │       ├── index.html
 │   │       └── src/
 │   │           └── index.js
-│   └── ragdoll/              # Ragdoll launch & fall (V1)
+│   └── ragdoll/              # Ragdoll launch & fall (V2)
 │       ├── backend/
 │       │   ├── __init__.py
-│       │   ├── models.py     # Node geometry, radii, masses, bones, constants
+│       │   ├── models.py     # Anatomical nodes, radii, masses, bones, constants
+│       │   ├── arenas.py     # Arena presets (staircase, wall gauntlet, pendulum)
 │       │   ├── physics.py    # Verlet + PBD physics engine (pure stdlib)
 │       │   └── simulation.py # Authoritative state, lifecycle, and loop
 │       └── frontend/
@@ -43,8 +44,10 @@ A server-heavy, thin-client architecture for browser-based simulations.
 │   │   ├── test_asteroids.py
 │   │   ├── test_textures.py
 │   │   └── test_api.py
-│   ├── ragdoll/              # Ragdoll physics and API tests
+│   ├── ragdoll/              # Ragdoll physics, obstacle, damage, and API tests
 │   │   ├── test_physics.py
+│   │   ├── test_obstacles.py
+│   │   ├── test_damage.py
 │   │   └── test_api.py
 │   └── end_to_end/           # Browser tests, grouped by simulation
 │       └── solar_system/
@@ -81,10 +84,10 @@ make install
 make test
 
 # Run solar system tests only
-make test solar-system
+make test solar-system        # or make test-solar-system
 
 # Run ragdoll tests only
-make test ragdoll
+make test ragdoll             # or make test-ragdoll
 
 # Run end-to-end tests
 make test end-to-end
@@ -141,18 +144,42 @@ chosen port the first time the server runs with `0.0.0.0`.
 
 ### Ragdoll Launch & Fall (`/ragdoll`)
 
+- **Arena** select — Staircase & Ramp, Breakable Wall Gauntlet, or Spinning
+  Pendulum Course (switching resets the simulation and damage counters).
 - **Launch Angle / Power / Spin** sliders — choose the launch impulse
   (10°–80°, 5–40 m/s, -8–+8 rad/s).
 - **Launch** — fling the ragdoll from the launcher into the arena.
-- **Play / Pause / Reset** — control simulation lifecycle.
+- **Play / Pause / Reset** — control simulation lifecycle. Keyboard: `Space`
+  pause/resume, `L` launch, `R` reset.
 - **Slow-Mo 0.25x / 1.0x** — speed multiplier for inspection.
+- **Helmet** toggle — show/hide the helmet and visor on the head.
 - Live telemetry: height, speed, peak impact g-force, distance traveled, and
-  sim state. Keyboard: `Space` pause/resume, `L` launch, `R` reset.
+  sim state.
+- **Post-Launch Damage Report** — once the ragdoll settles, a dismissible
+  report card shows total damage score, peak G-force, distance traveled,
+  obstacles smashed, and a per-limb breakdown (Head, Neck, Torso, Left/Right
+  Arm, Left/Right Leg) with severity badges (Uninjured, Bruised, Sprained /
+  Strained, Fractured). Toggle it any time with the Report button or press it
+  closed; the **Relaunch** button restarts the flight.
 
-The ragdoll physics runs in a 120 Hz sub-stepped Verlet/PBD engine on the
-server (joint distance and anatomical angle constraints, gravity, drag,
-ground collision with friction and restitution, settling damping). The
-browser only renders `/ragdoll/state` and posts control actions back.
+The ragdoll is a 19-node, anatomically proportioned figure with capsule limb
+collisions and joint angle limits; its physics runs in a 120 Hz sub-stepped
+Verlet/PBD engine on the server:
+
+- **Static & kinematic hazards** — angled ramps, staircase steps, elevated
+  platforms, and a motorized rotating spinner/pendulum beam that transfers
+  tangential velocity and angular impulse to struck limbs.
+- **Dynamic props** — stackable crates and barrels that topple and scatter on
+  impact.
+- **Breakable walls** — multi-segment panels with an impact-force threshold;
+  above it, a panel fractures into debris shards while slightly decelerating
+  the ragdoll.
+
+Per-node damage (cumulative impulse, peak G-force, hits, stress) is tracked
+server-side and aggregated into the `damage_report` object exposed in
+`/ragdoll/state` alongside the physics state. The browser only renders
+`/ragdoll/state` and posts control actions back — all simulation state,
+time progression, heavy calculation, and validation stay on the server.
 
 ### Solar System (`/solar-system`)
 
