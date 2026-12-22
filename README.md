@@ -96,12 +96,20 @@ Environment variables honored:
 ### Run Server
 
 ```bash
-# Start the shared server
+# Start the shared server (binds to 0.0.0.0, reachable on the LAN)
 make run
 
 # Start with solar system simulation
 make run solar-system
 ```
+
+The default bind host is `0.0.0.0`, so the simulation is reachable from other
+devices on the same network at `http://<this-machine-LAN-IP>:5000/solar-system/`
+(the startup log prints the LAN URL). Pass `--host 127.0.0.1` (e.g.
+`python3 -m server.app --host 127.0.0.1`) to bind to localhost only.
+
+Note: macOS/Linux firewalls may ask to allow incoming connections on the
+chosen port the first time the server runs with `0.0.0.0`.
 
 ## Simulation controls
 
