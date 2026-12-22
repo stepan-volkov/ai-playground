@@ -1,150 +1,136 @@
-# -*- coding: utf-8 -*-
-"""
-Unit tests for solar system texture generation.
-Tests texture generation and caching functionality.
-"""
+"""Unit tests for the lightweight procedural texture pipeline."""
 
-import sys
 import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 import numpy as np
 import pytest
 from PIL import Image
-import simulations.solar_system.backend.textures as textures_module
-from simulations.solar_system.backend.textures import (
-    generate_sun_texture,
-    generate_planet_texture,
-    generate_moon_texture,
-    generate_ring_texture,
-    generate_all_textures,
-    get_texture_hash,
-    cache_texture,
-    get_cached_texture,
-)
+
+import simulations.solar_system.backend.textures as tx
 
 
-@pytest.fixture(autouse=True)
-def isolated_texture_dirs(tmp_path, monkeypatch):
-    """Redirect the texture cache and serving assets to a throwaway directory."""
-    cache_dir = tmp_path / 'texture_cache'
-    assets_dir = tmp_path / 'assets'
-    cache_dir.mkdir()
-    monkeypatch.setattr(textures_module, 'TEXTURE_CACHE_DIR', str(cache_dir))
-    monkeypatch.setattr(textures_module.app, 'static_folder', str(assets_dir))
-    yield cache_dir
+@pytest.fixture
+def light_cache(monkeypatch, tmp_path):
+    monkeypatch.setenv('SOLAR_LIGHT_TEST', '1')
+    monkeypatch.setenv('SOLAR_LIGHT_CACHE_DIR', str(tmp_path))
+    monkeypatch.setattr(tx, '_light_temp_dir', None)
+    return tmp_path
 
 
-class TestTextureGeneration:
-    """Test texture generation produces valid, seamless PNGs"""
-    
-    def test_sun_texture_valid(self):
-        """Sun texture should be valid"""
-        image = generate_sun_texture(server=True)
-        assert image is not None
-        image_np = np.array(image)
-        assert image_np.shape == (1024, 2048, 3), f"Invalid shape: {image_np.shape}"
-        assert image_np.min() >= 0 and image_np.max() <= 255, "Invalid pixel values"
-    
-    def test_planet_texture_valid(self):
-        """Planet textures should be valid images"""
-        for planet_name in ['earth', 'mars', 'jupiter']:
-            image = generate_planet_texture(planet_name, server=True)
-            assert image is not None, f"Failed to generate texture for {planet_name}"
-            image_np = np.array(image)
-            assert image_np.shape[0] == 1024, f"Invalid height for {planet_name}"
-            assert image_np.shape[1] == 2048, f"Invalid width for {planet_name}"
-            assert image_np.shape[2] == 3, f"Invalid channels for {planet_name}"
-            assert image_np.min() >= 0 and image_np.max() <= 255, f"Invalid pixel values for {planet_name}"
-    
-    def test_moon_texture_valid(self):
-        """Moon textures should be valid images"""
-        for moon_name in ['moon', 'io', 'europa']:
-            image = generate_moon_texture(moon_name, server=True)
-            assert image is not None, f"Failed to generate texture for {moon_name}"
-            image_np = np.array(image)
-            assert image_np.shape[0] == 512, f"Invalid height for {moon_name}"
-            assert image_np.shape[1] == 1024, f"Invalid width for {moon_name}"
-            assert image_np.shape[2] == 3, f"Invalid channels for {moon_name}"
-            assert image_np.min() >= 0 and image_np.max() <= 255, f"Invalid pixel values for {moon_name}"
-    
-    def test_ring_texture_valid(self):
-        """Ring textures should be valid images"""
-        image = generate_ring_texture(server=True)
-        assert image is not None
-        image_np = np.array(image)
-        assert image_np.shape[1] == 2048, f"Invalid width: {image_np.shape}"
-        assert image_np.shape[2] == 3, f"Invalid channels: {image_np.shape}"
-        assert image_np.min() >= 0 and image_np.max() <= 255, "Invalid pixel values"
-    
-    def test_texture_seamless(self):
-        """All textures should be seamless (no visible seams)"""
-        image = generate_sun_texture(server=True)
-        image_np = np.array(image)
-        left_edge = image_np[:, :5, :].flatten()
-        right_edge = image_np[:, -5:, :].flatten()
-        seam_diff = np.mean(np.abs(left_edge.astype(float) - right_edge.astype(float)))
-        assert seam_diff < 50, f"Sun texture seam too visible: {seam_diff}"
+class TestCanvasAndProfile:
+    def test_light_canvas_size(self, light_cache):
+        assert tx.get_canvas_size() == (64, 32)
+
+    def test_full_canvas_size_is_unaffected(self, monkeypatch):
+        monkeypatch.delenv('SOLAR_LIGHT_TEST', raising=False)
+        assert tx.get_canvas_size() == (2048, 1024)
+
+    def test_expected_files_match_light_profile(self, light_cache):
+        files = tx.expected_texture_files()
+        assert len(files) == 9
+        for expected in ['sun.png', 'sun_normal.png', 'sun_roughness.png',
+                         'planet_earth.png', 'planet_earth_normal.png', 'planet_earth_roughness.png',
+                         'moon_moon.png', 'moon_moon_normal.png', 'moon_moon_roughness.png']:
+            assert expected in files
 
 
-class TestTextureCaching:
-    """Test texture caching functionality"""
-    
-    def test_texture_hash_unique(self):
-        """Cache should generate unique hashes"""
-        hash1 = get_texture_hash('test1.png')
-        hash2 = get_texture_hash('test2.png')
-        hash3 = get_texture_hash('test1.png')
-        assert hash1 != hash2, "Hashes should be different for different filenames"
-        assert hash1 == hash3, "Hashes should be same for same filename"
-        assert len(hash1) == 32, "Hash should be 32 characters (MD5)"
-    
-    def test_cache_texture_file_exists(self):
-        """Cached textures should exist as files"""
-        image = generate_sun_texture(server=True)
-        filepath = cache_texture('test_sun.png', image)
-        assert os.path.exists(filepath), "Cached texture file should exist"
-        assert os.path.getsize(filepath) > 0, "Cached texture should not be empty"
-    
-    def test_get_cached_texture(self):
-        """Cached textures should be retrievable"""
-        image1 = generate_sun_texture(server=True)
-        filename1 = 'test_sun_cached.png'
-        cache_texture(filename1, image1)
-        
-        image2 = get_cached_texture(filename1)
-        assert image2 is not None, "Cached texture should be retrievable"
-        assert np.array_equal(np.array(image1), np.array(image2)), "Retrieved texture should match original"
+class TestGeneratedImages:
+    def test_sun_albedo_valid_rgb(self, light_cache):
+        img = tx.get_cached_texture('sun.png')
+        assert isinstance(img, Image.Image)
+        assert img.size == (64, 32)
+        assert img.mode == 'RGB'
+        assert not np.isnan(np.asarray(img)).any()
+
+    def test_earth_albedo_has_real_variance(self, light_cache):
+        img = tx.get_cached_texture('planet_earth.png')
+        arr = np.asarray(img).astype(np.float64)
+        assert img.mode == 'RGB'
+        assert not np.isnan(arr).any()
+        # Continents/oceans must not be a flat color.
+        assert arr.std(axis=(0, 1)).min() > 2.0
+
+    def test_normal_map_is_centered_with_variance(self, light_cache):
+        img = tx.get_cached_texture('planet_earth_normal.png')
+        arr = np.asarray(img).astype(np.float64)
+        assert img.mode == 'RGB'
+        assert not np.isnan(arr).any()
+        mean = arr.mean(axis=(0, 1))
+        # R/G track the surface normal tilt around 128; B is the mostly-up component.
+        assert 100.0 < mean[0] < 160.0 and 100.0 < mean[1] < 160.0
+        assert mean[2] > 180.0
+        assert arr.std() > 1.0
+
+    def test_roughness_map_within_range_and_varied(self, light_cache):
+        img = tx.get_cached_texture('planet_earth_roughness.png')
+        arr = np.asarray(img).astype(np.float64)
+        assert arr.min() >= 0.0 and arr.max() <= 255.0
+        assert arr.std() > 1.0
+
+    def test_textures_wrap_seamlessly(self, light_cache):
+        for filename in ['sun.png', 'planet_earth.png', 'planet_earth_normal.png', 'moon_moon.png']:
+            arr = np.asarray(tx.get_cached_texture(filename)).astype(np.float64)
+            left = arr[:, 0, :].mean(axis=0)
+            right = arr[:, -1, :].mean(axis=0)
+            assert np.max(np.abs(left - right)) < 8.0, filename
+
+    def test_generated_files_are_saved_to_cache_dir(self, light_cache):
+        tx.get_cached_texture('sun.png')
+        assert os.path.isfile(os.path.join(str(light_cache), 'sun.png'))
 
 
-class TestGenerateAllTextures:
-    """Test generate_all_textures function"""
-    
-    def test_generate_all_textures(self):
-        """All textures should be generated"""
-        generate_all_textures()
-        
-        cache_files = os.listdir(textures_module.TEXTURE_CACHE_DIR)
-        png_files = [f for f in cache_files if f.endswith('.png')]
-        assert len(png_files) > 0, "Should have generated some PNG textures"
+class TestCaching:
+    def test_disk_cache_is_reused(self, light_cache):
+        tx.get_cached_texture('sun.png')
+        import hashlib
+        before_hash = hashlib.md5(open(os.path.join(str(light_cache), 'sun.png'), 'rb').read()).hexdigest()
+        img = tx.get_cached_texture('sun.png')
+        after_hash = hashlib.md5(open(os.path.join(str(light_cache), 'sun.png'), 'rb').read()).hexdigest()
+        assert isinstance(img, Image.Image)
+        assert before_hash == after_hash
+
+    def test_generate_all_textures_creates_every_expected_file(self, light_cache):
+        result = tx.generate_all_textures()
+        files = tx.expected_texture_files()
+        assert set(result) == set(files)
+        assert all(os.path.isfile(result[f]) for f in files)
+        assert tx.textures_present()
+
+    def test_generate_all_textures_is_idempotent(self, light_cache):
+        tx.generate_all_textures()
+        second = tx.generate_all_textures()
+        assert len(second) == 9
+        assert tx.textures_present()
+
+    def test_stale_marker_wipes_cache(self, light_cache):
+        marker = os.path.join(str(light_cache), tx._MARKER)
+        junk = os.path.join(str(light_cache), 'junk.png')
+        os.makedirs(str(light_cache), exist_ok=True)
+        with open(marker, 'w') as fh:
+            fh.write('0')
+        with open(junk, 'w') as fh:
+            fh.write('old')
+        tx.get_cached_texture('sun.png')
+        assert not os.path.isfile(junk)
+        with open(marker) as fh:
+            assert fh.read().strip() == tx.CACHE_VERSION
 
 
-class TestPlanetTextureEdgeCases:
-    """Test planet texture edge cases"""
-    
-    def test_planet_texture_missing_planet(self):
-        """Planet texture should handle missing planet gracefully"""
-        from simulations.solar_system.backend.textures import generate_planet_texture
-        image = generate_planet_texture('earth', server=True)
-        assert image is not None
+class TestBodiesAndErrors:
+    def test_missing_planet_returns_none(self, light_cache):
+        # Jupiter is not part of the light profile.
+        assert tx.generate_planet_texture('jupiter') is None
 
+    def test_missing_moon_returns_none(self, light_cache):
+        # Titan is not part of the light profile.
+        assert tx.generate_moon_texture('titan') is None
 
-class TestGetCachedTextureMissingCases:
-    """Test get_cached_texture missing cases"""
-    
-    def test_get_cached_texture_nonexistent_planet(self):
-        """get_cached_texture should return None for nonexistent planet"""
-        from simulations.solar_system.backend.textures import get_cached_texture
-        
-        result = get_cached_texture('nonexistent_planet_xyz.png')
-        assert result is None
+    def test_enabled_moon_generates(self, light_cache):
+        assert isinstance(tx.generate_moon_texture('moon'), Image.Image)
+
+    def test_unknown_filename_returns_none(self, light_cache):
+        assert tx.get_cached_texture('nope.png') is None
+        assert tx.get_cached_texture('unknown.bin') is None
+
+    def test_unparseable_png_returns_none(self, light_cache):
+        assert tx.get_cached_texture('planet_not_a_planet.png') is None

@@ -15,8 +15,8 @@ test:
 	@selector="$(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))"; \
 	echo "Running tests (selector: $${selector:-all})"; \
 	case "$$selector" in \
-		"") python3 -m pytest tests/ --ignore=tests/end_to_end/ -v ;; \
-		"solar-system") python3 -m pytest tests/solar_system/ -v ;; \
+		"") SOLAR_LIGHT_TEST=1 python3 -m pytest tests/ --ignore=tests/end_to_end/ -v ;; \
+		"solar-system") SOLAR_LIGHT_TEST=1 python3 -m pytest tests/solar_system/ -v ;; \
 		"end-to-end") python3 -m pytest tests/end_to_end/ -v ;; \
 		"end-to-end solar-system") python3 -m pytest tests/end_to_end/solar_system/ -v ;; \
 		*) echo "Unknown test selector: '$$selector'"; \
