@@ -1,4 +1,4 @@
-# AI Playground - Solar System Simulation
+# AI Playground - Browser-Based Simulations
 
 A server-heavy, thin-client architecture for browser-based simulations.
 
@@ -11,18 +11,29 @@ A server-heavy, thin-client architecture for browser-based simulations.
 │   ├── app.py                # Shared Flask app with simulation routing
 │   └── routes/
 │       ├── __init__.py
-│       └── solar_system.py   # Solar system simulation routes
+│       ├── solar_system.py   # Solar system simulation routes
+│       └── ragdoll.py        # Ragdoll launch & fall routes
 │
 ├── simulations/               # Self-contained simulations
-│   └── solar_system/
-│       ├── backend/           # State, simulation logic, and simulation-specific API
+│   ├── solar_system/
+│   │   ├── backend/           # State, simulation logic, and simulation-specific API
+│   │   │   ├── __init__.py
+│   │   │   ├── simulation.py # Orbital simulation logic
+│   │   │   ├── asteroids.py  # Deterministic main-asteroid-belt model
+│   │   │   ├── textures.py   # Procedural PBR texture generation
+│   │   │   └── models.py     # Planet/moon/belt data models
+│   │   └── frontend/          # Browser rendering, controls, and assets
+│   │       ├── index.html
+│   │       └── src/
+│   │           └── index.js
+│   └── ragdoll/              # Ragdoll launch & fall (V1)
+│       ├── backend/
 │       │   ├── __init__.py
-│       │   ├── simulation.py # Orbital simulation logic
-│       │   ├── asteroids.py  # Deterministic main-asteroid-belt model
-│       │   ├── textures.py   # Procedural PBR texture generation
-│       │   └── models.py     # Planet/moon/belt data models
-│       └── frontend/          # Browser rendering, controls, and assets
-│           ├── index.html
+│       │   ├── models.py     # Node geometry, radii, masses, bones, constants
+│       │   ├── physics.py    # Verlet + PBD physics engine (pure stdlib)
+│       │   └── simulation.py # Authoritative state, lifecycle, and loop
+│       └── frontend/
+│           ├── index.html    # 2D canvas viewer + controls HUD
 │           └── src/
 │               └── index.js
 │
@@ -31,6 +42,9 @@ A server-heavy, thin-client architecture for browser-based simulations.
 │   │   ├── test_simulation.py
 │   │   ├── test_asteroids.py
 │   │   ├── test_textures.py
+│   │   └── test_api.py
+│   ├── ragdoll/              # Ragdoll physics and API tests
+│   │   ├── test_physics.py
 │   │   └── test_api.py
 │   └── end_to_end/           # Browser tests, grouped by simulation
 │       └── solar_system/
@@ -69,6 +83,9 @@ make test
 # Run solar system tests only
 make test solar-system
 
+# Run ragdoll tests only
+make test ragdoll
+
 # Run end-to-end tests
 make test end-to-end
 
@@ -99,19 +116,45 @@ Environment variables honored:
 # Start the shared server (binds to 0.0.0.0, reachable on the LAN)
 make run
 
-# Start with solar system simulation
+# Start with only the solar-system simulation
 make run solar-system
+
+# Start with only the ragdoll simulation
+make run ragdoll
 ```
 
-The default bind host is `0.0.0.0`, so the simulation is reachable from other
-devices on the same network at `http://<this-machine-LAN-IP>:5000/solar-system/`
-(the startup log prints the LAN URL). Pass `--host 127.0.0.1` (e.g.
+The default bind host is `0.0.0.0`, so the simulations are reachable from
+other devices on the same network (e.g.
+`http://<this-machine-LAN-IP>:5000/solar-system/` and
+`http://<this-machine-LAN-IP>:5000/ragdoll/`; the startup log prints the LAN
+URLs). Pass `--host 127.0.0.1` (e.g.
 `python3 -m server.app --host 127.0.0.1`) to bind to localhost only.
+`--simulation solar-system` / `--simulation ragdoll` / `--simulation all`
+controls which simulations are exposed (default: `all`).
+The default port is `5000`; override it for any `make run` target with the
+`PORT` environment variable, e.g. `make run ragdoll PORT=5003`.
 
 Note: macOS/Linux firewalls may ask to allow incoming connections on the
 chosen port the first time the server runs with `0.0.0.0`.
 
 ## Simulation controls
+
+### Ragdoll Launch & Fall (`/ragdoll`)
+
+- **Launch Angle / Power / Spin** sliders — choose the launch impulse
+  (10°–80°, 5–40 m/s, -8–+8 rad/s).
+- **Launch** — fling the ragdoll from the launcher into the arena.
+- **Play / Pause / Reset** — control simulation lifecycle.
+- **Slow-Mo 0.25x / 1.0x** — speed multiplier for inspection.
+- Live telemetry: height, speed, peak impact g-force, distance traveled, and
+  sim state. Keyboard: `Space` pause/resume, `L` launch, `R` reset.
+
+The ragdoll physics runs in a 120 Hz sub-stepped Verlet/PBD engine on the
+server (joint distance and anatomical angle constraints, gravity, drag,
+ground collision with friction and restitution, settling damping). The
+browser only renders `/ragdoll/state` and posts control actions back.
+
+### Solar System (`/solar-system`)
 
 The solar-system viewer supports:
 

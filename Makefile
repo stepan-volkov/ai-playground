@@ -1,12 +1,16 @@
 # Makefile for AI Playground
 # Provides portable, documented commands for the project
 
+# Default port for `make run` (override: `PORT=5003 make run ragdoll`).
+PORT ?= 5000
+
 # Bare `make` runs the full unit/integration suite (no browser e2e).
-.PHONY: test test solar-system end-to-end run solar-system install generate-textures lint format check-imports check
+.PHONY: test test solar-system ragdoll end-to-end run solar-system ragdoll install generate-textures lint format check-imports check
 
 # -----------------------------------------------------------------------------
 # make test                           all unit/integration tests (no e2e)
 # make test solar-system              solar-system unit/integration tests
+# make test ragdoll                   ragdoll unit/integration tests
 # make test end-to-end                all browser end-to-end tests
 # make test end-to-end solar-system   solar-system browser end-to-end tests
 # Selector targets are no-ops so nothing runs twice or starts a server.
@@ -17,10 +21,11 @@ test:
 	case "$$selector" in \
 		"") SOLAR_LIGHT_TEST=1 python3 -m pytest tests/ --ignore=tests/end_to_end/ -v ;; \
 		"solar-system") SOLAR_LIGHT_TEST=1 python3 -m pytest tests/solar_system/ -v ;; \
+		"ragdoll") SOLAR_LIGHT_TEST=1 python3 -m pytest tests/ragdoll/ -v ;; \
 		"end-to-end") python3 -m pytest tests/end_to_end/ -v ;; \
 		"end-to-end solar-system") python3 -m pytest tests/end_to_end/solar_system/ -v ;; \
 		*) echo "Unknown test selector: '$$selector'"; \
-			echo "Usage: make test | make test solar-system | make test end-to-end | make test end-to-end solar-system"; \
+			echo "Usage: make test | make test solar-system | make test ragdoll | make test end-to-end | make test end-to-end solar-system"; \
 			exit 1 ;; \
 	esac
 
@@ -33,17 +38,22 @@ install:
 solar-system:
 	@:
 
+ragdoll:
+	@:
+
 end-to-end:
 	@:
 
+# PORT can override the default 5000, e.g. `make run ragdoll PORT=5003`.
 # Start the shared server and make the requested simulation available.
-# Usage: make run | make run solar-system
+# Usage: make run | make run solar-system | make run ragdoll
 run:
 	@selector="$(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))"; \
 	case "$$selector" in \
-		"" | "solar-system") exec python3 -m server.app ;; \
+		"" | "solar-system") exec python3 -m server.app --port $(PORT) ;; \
+		"ragdoll") exec python3 -m server.app --simulation ragdoll --port $(PORT) ;; \
 		*) echo "Unknown run selector: '$$selector'"; \
-			echo "Usage: make run | make run solar-system"; \
+			echo "Usage: make run | make run solar-system | make run ragdoll"; \
 			exit 1 ;; \
 	esac
 
@@ -69,5 +79,5 @@ check: lint check-imports
 # Catch-all for unknown targets: fail clearly.
 %:
 	@echo "Unknown target: '$@'"; \
-	echo "Usage: make test [solar-system|end-to-end|end-to-end solar-system] | make run [solar-system] | make install | make lint | make format | make check-imports | make check | make generate-textures"; \
+	echo "Usage: make test [solar-system|ragdoll|end-to-end|end-to-end solar-system] | make run [solar-system|ragdoll] | make install | make lint | make format | make check-imports | make check | make generate-textures"; \
 	exit 1

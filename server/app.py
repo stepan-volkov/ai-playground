@@ -10,6 +10,8 @@ from flask import Flask, redirect
 
 app = Flask(__name__)
 
+_SIMULATIONS = ('solar-system', 'ragdoll')
+
 
 def _lan_ip():
     """Best-effort LAN IPv4 guess for the startup hint; never fails."""
@@ -21,13 +23,21 @@ def _lan_ip():
         return None
 
 
+# Where '/' should send the user. Defaults to the solar system so the
+# existing contract stays; main() can point it at whatever is registered.
+_root_target = '/solar-system/'
+
+
 @app.route('/')
 def index():
-    """Redirect to the solar-system simulation."""
-    return redirect('/solar-system/')
+    """Redirect to the selected simulation viewer."""
+    return redirect(_root_target)
 
 
-_blueprint_registered = False
+_solar_registered = False
+_solar_started = False
+_ragdoll_registered = False
+_ragdoll_started = False
 
 
 def start_solar_system():
@@ -36,13 +46,32 @@ def start_solar_system():
     Idempotent: safe to call from both the CLI entrypoint and the
     in-process test harness. Returns True when the simulation is available.
     """
-    global _blueprint_registered
+    global _solar_registered, _solar_started
     from server.routes.solar_system import solar_system_bp, init_simulation
 
-    if not _blueprint_registered:
+    if not _solar_registered:
         app.register_blueprint(solar_system_bp)
-        _blueprint_registered = True
-    return init_simulation()
+        _solar_registered = True
+    if not _solar_started:
+        _solar_started = init_simulation()
+    return _solar_started
+
+
+def start_ragdoll_simulation():
+    """Register the ragdoll blueprint and start its simulation.
+
+    Idempotent: safe to call from both the CLI entrypoint and the
+    in-process test harness. Returns True when the simulation is available.
+    """
+    global _ragdoll_registered, _ragdoll_started
+    from server.routes.ragdoll import ragdoll_bp, init_simulation
+
+    if not _ragdoll_registered:
+        app.register_blueprint(ragdoll_bp)
+        _ragdoll_registered = True
+    if not _ragdoll_started:
+        _ragdoll_started = init_simulation()
+    return _ragdoll_started
 
 
 def register_solar_system_routes():
@@ -50,18 +79,46 @@ def register_solar_system_routes():
     return start_solar_system()
 
 
+def register_ragdoll_routes():
+    """Register the ragdoll blueprint and start its simulation."""
+    return start_ragdoll_simulation()
+
+
 def main():
     parser = argparse.ArgumentParser(description='Shared AI Playground server')
-    parser.add_argument('--host', default='0.0.0.0', help='Bind host (default: 0.0.0.0, reachable on LAN)')
-    parser.add_argument('--port', default=5000, type=int, help='Bind port (default: 5000)')
+    parser.add_argument(
+        '--host',
+        default='0.0.0.0',
+        help='Bind host (default: 0.0.0.0, reachable on LAN)',
+    )
+    parser.add_argument(
+        '--port', default=5000, type=int, help='Bind port (default: 5000)'
+    )
+    parser.add_argument(
+        '--simulation',
+        default='all',
+        choices=('solar-system', 'ragdoll', 'all'),
+        help='Which simulation to expose (default: all)',
+    )
     args = parser.parse_args()
 
-    register_solar_system_routes()
+    global _root_target
+    selected = []
+    if args.simulation in ('solar-system', 'all'):
+        start_solar_system()
+        selected.append('solar-system')
+    if args.simulation in ('ragdoll', 'all'):
+        start_ragdoll_simulation()
+        selected.append('ragdoll')
+    _root_target = f'/{selected[0]}/' if selected else '/'
+
     print(f"Starting shared server on port {args.port}")
-    print(f"  Local:  http://127.0.0.1:{args.port}/solar-system/")
+    for name in selected:
+        print(f"  Local:  http://127.0.0.1:{args.port}/{name}/")
     if args.host in ('0.0.0.0', '::'):
         lan_host = _lan_ip() or '<LAN-IP>'
-        print(f"  LAN:    http://{lan_host}:{args.port}/solar-system/")
+        for name in selected:
+            print(f"  LAN:    http://{lan_host}:{args.port}/{name}/")
     app.run(host=args.host, port=args.port, debug=False)
 
 
