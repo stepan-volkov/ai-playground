@@ -2,7 +2,7 @@
 
 Verifies:
   - .glb files served via /ragdoll/assets/ are valid glTF 2.0 containers
-  - the ragdoll manifest is the 2-tier pipeline (16 macro limbs + 60 bones)
+  - the ragdoll manifest is the 2-tier pipeline (16 macro limbs + 77 bones)
   - MeshSegmenter slices the basic capsule .glb into clean macro limbs
   - WorldCollider.from_manifest normalizes scale and validates spawn points
   - manifest loaders and the version-keyed asset cache
@@ -206,7 +206,7 @@ class TestRagdollManifest:
         summary = manifest["summary"]
         assert summary["physics_limb_count"] == 19
         assert summary["macro_limb_count"] == 16
-        assert summary["skeleton_count"] == 60
+        assert summary["skeleton_count"] == 77
         assert summary["macro_limb_count"] == len(
             manifest["tiers"]["tier_1_macro_limbs"]
         )
@@ -232,10 +232,10 @@ class TestRagdollManifest:
             if macro["parent"] is not None:
                 assert macro["parent"] in by_name
 
-    def test_tier2_skeleton_has_60_bones_with_valid_parent_segments(self, assets_dir):
+    def test_tier2_skeleton_has_77_bones_with_valid_parent_segments(self, assets_dir):
         manifest = load_manifest(assets_dir)
         bones = manifest["tiers"]["tier_2_skeleton"]
-        assert len(bones) == 60
+        assert len(bones) == 77
         names = {b["name"] for b in bones}
         assert names == set(BONE_BY_NAME)
         macro_names = {m["name"] for m in manifest["tiers"]["tier_1_macro_limbs"]}
@@ -452,7 +452,7 @@ class TestAssetCache:
         marker = os.path.join(assets_dir, ".asset_cache_version")
         assert os.path.isfile(marker)
         with open(marker) as f:
-            assert f.read().strip() == "3.2.0"
+            assert f.read().strip() == "3.3.0"
 
     def test_ensure_assets_is_idempotent(self, assets_dir):
         # Second call must not regenerate (mtime unchanged).
@@ -471,6 +471,6 @@ class TestAssetCache:
         # Manifest regenerated with current version + 2-tier structure
         manifest = json.load(open(os.path.join(assets_dir, "ragdoll_manifest.json")))
         assert manifest["summary"]["macro_limb_count"] == 16
-        assert manifest["summary"]["skeleton_count"] == 60
+        assert manifest["summary"]["skeleton_count"] == 77
         marker = open(os.path.join(assets_dir, ".asset_cache_version")).read().strip()
         assert marker != stale

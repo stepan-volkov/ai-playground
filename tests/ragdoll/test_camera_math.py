@@ -158,3 +158,38 @@ class TestConstants:
         })''')
         assert 35 <= values['elevation'] <= 45
         assert values['threshold'] > 0
+
+class TestFlightChaseDistance:
+    """The close-range chase camera stays within the 5.5 m bounds."""
+
+    def test_typical_flight_speed_stays_under_cap(self, page):
+        # Typical flight speeds: 5-40 m/s, slight max height.
+        for speed in (5.0, 12.0, 18.0, 25.0, 40.0):
+            d = page.evaluate('''(s) => RagdollCameraMath.followDistance(s, 2.0)''', speed)
+            assert d <= 5.5, f"followDistance({speed}, 2.0) = {d}"
+
+    def test_slow_speed_stays_above_floor(self, page):
+        # Very slow or nearly-still ragdoll is still close enough to read pose.
+        d = page.evaluate('''() => RagdollCameraMath.followDistance(0.0, 0.0)''')
+        assert d >= 3.5, f"followDistance(0, 0) = {d}"
+
+    def test_very_high_and_fast_flight_stays_bounded(self, page):
+        d = page.evaluate('''() => RagdollCameraMath.followDistance(45.0, 8.0)''')
+        assert d <= 5.5
+        assert d >= 3.5
+
+    def test_follow_distance_grows_with_speed(self, page):
+        slow = page.evaluate('''() => RagdollCameraMath.followDistance(1.0, 0.0)''')
+        fast = page.evaluate('''() => RagdollCameraMath.followDistance(30.0, 0.0)''')
+        assert fast > slow
+
+
+class TestPreLaunchFraming:
+    def test_pre_launch_framing_is_slightly_offset_rear_three_quarter(self, page):
+        # Slight offset behind the ragdoll (negative azimuth = rear-quarter view).
+        alpha_deg = page.evaluate('''() => RagdollCameraMath.PRE_LAUNCH_ALPHA_DEG''')
+        elev_deg = page.evaluate('''() => RagdollCameraMath.PRE_LAUNCH_ELEVATION_DEG''')
+        radius = page.evaluate('''() => RagdollCameraMath.PRE_LAUNCH_RADIUS''')
+        assert alpha_deg < 0, "rear three-quarter view requires negative azimuth"
+        assert 10 <= elev_deg <= 30
+        assert 5.0 <= radius <= 8.0

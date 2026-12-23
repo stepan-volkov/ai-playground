@@ -480,31 +480,53 @@ class Physics:
         self._impact_count = 0
         self._total_impact_speed = 0.0
         self._zone_hits = {}
+        self._timeline = []
 
     def set_preset(self, preset):
         self.preset = clamp_preset(preset)
         return self.preset
 
-    def launch(self):
-        """Launch the ragdoll with the current preset."""
+    def launch(self, velocity=None, spin_rads=None):
+        """Launch the ragdoll.
+
+        With `velocity` (a 3-vector), a slingshot-style launch: the velocity
+        is used verbatim (validated), with an optional spin about +X. Without it,
+        the configured preset is used (legacy path).
+        """
         if self.launched:
             return False
+
+        preset = clamp_preset(self.preset)
+        if velocity is not None:
+            try:
+                vx, vy, vz = float(velocity[0]), float(velocity[1]), float(velocity[2])
+            except (TypeError, ValueError, IndexError):
+                return False
+            if not all(math.isfinite(c) for c in (vx, vy, vz)):
+                return False
+            mag = (vx * vx + vy * vy + vz * vz) ** 0.5
+            if mag < 1.0 or mag > 45.0:
+                return False
+            spin = 0.0 if spin_rads is None else float(spin_rads)
+            if not math.isfinite(spin):
+                return False
+            spin = max(-12.0, min(12.0, spin))
+            velocity = (vx, vy, vz)
+        else:
+            pitch = math.radians(preset["angle_deg"])
+            yaw = math.radians(preset["yaw_deg"])
+            power = preset["power_mps"]
+            spin = preset["spin_rads"]
+            forward = (
+                math.sin(yaw) * math.cos(pitch),
+                math.sin(pitch),
+                math.cos(yaw) * math.cos(pitch),
+            )
+            velocity = (forward[0] * power, forward[1] * power, forward[2] * power)
+
         self.launched = True
         self.settled = False
         self.settle_timer = 0.0
-
-        preset = clamp_preset(self.preset)
-        pitch = math.radians(preset["angle_deg"])
-        yaw = math.radians(preset["yaw_deg"])
-        power = preset["power_mps"]
-        spin = preset["spin_rads"]
-
-        forward = (
-            math.sin(yaw) * math.cos(pitch),
-            math.sin(pitch),
-            math.cos(yaw) * math.cos(pitch),
-        )
-        velocity = (forward[0] * power, forward[1] * power, forward[2] * power)
 
         cm = self.center_of_mass()
         omega = (spin, 0.0, 0.0)
@@ -648,11 +670,14 @@ class Physics:
         axial_alignment = abs(_dot(spine_axis, impact_vec))
         cause_label = self._cause_label(collider_role, sub_kind)
 
+        touched = []
+        peak_g_max = 0.0
         for bone_name in child_bones:
             bone = BONE_BY_NAME.get(bone_name)
             if bone is None:
                 continue
             record = self._trauma[bone_name]
+            before_peak = record["peak_g"]
             lateral = bone["lateral"]
             if lateral != 0:
                 bone_side_x = lateral  # left bones at -x, right at +x
@@ -681,6 +706,21 @@ class Physics:
                 record["timestamp"] = self.elapsed
             record["peak_g"] = max(record["peak_g"], peak_g)
             record["impulse_ns"] += impulse
+            record["grade"] = self._grade_for_record(bone_name, record)
+            if record["peak_g"] > before_peak:
+                touched.append(bone_name)
+                peak_g_max = max(peak_g_max, record["peak_g"])
+
+        # One chronological timeline entry per impact event (capped).
+        if self._timeline is not None and len(self._timeline) < 300 and touched:
+            self._timeline.append({
+                "t": self.elapsed,
+                "kind": "impact",
+                "cause": cause_label,
+                "node": node.name,
+                "bones": sorted(touched),
+                "peak_g": peak_g_max,
+            })
 
     def _cause_label(self, role, detail=None):
         """Human-readable cause for an impact on a given collider role."""
@@ -705,10 +745,22 @@ class Physics:
         severity = min(1.0, max(0.0, over_angle - 0.30) / 0.70)
         if severity <= 0.0:
             return
+        touched = []
         for bone_name in bones:
+            bone = BONE_BY_NAME.get(bone_name)
+            if bone is None:
+                continue
             record = self._trauma[bone_name]
-            record["dislocated"] = True
             record["joint_torture"] = max(record["joint_torture"], over_angle)
+            if bone.get("ligament"):
+                # Ligament strain — never a dislocation.
+                record["peak_g"] = max(record["peak_g"], 20.0 * severity + 10.0)
+                record["impulse_ns"] += severity * 2.0
+                if record["impact_cause"] is None:
+                    record["impact_cause"] = "Joint Torque"
+                touched.append(bone_name)
+                continue
+            record["dislocated"] = True
             peak_g = 22.0 * severity + 8.0
             record["peak_g"] = max(record["peak_g"], peak_g)
             record["impulse_ns"] += severity * 3.0
@@ -716,6 +768,17 @@ class Physics:
                 record["impact_cause"] = "Joint Torque"
             if record["timestamp"] is None:
                 record["timestamp"] = self.elapsed
+            touched.append(bone_name)
+            record["grade"] = self._grade_for_record(bone_name, record)
+        if touched and self._timeline is not None and len(self._timeline) < 300:
+            self._timeline.append({
+                "t": self.elapsed,
+                "kind": "dislocation",
+                "cause": "Joint Torque",
+                "joint": joint_name,
+                "bones": sorted(touched),
+                "over_angle": round(over_angle, 2),
+            })
 
     def _compliance_scale(self, joint_side):
         """Joint compliance multiplier — grows as related bones fracture.
@@ -734,35 +797,40 @@ class Physics:
 
     def _bone_belongs_to(self, bone_name, joint_side):
         # joint_side looks like 'thigh_l' / 'upper_arm_l' / 'neck' etc.
+        head = bone_name.split("_")[0]
         parts = joint_side.split("_", 1)
         if len(parts) != 2:
-            # e.g. 'neck' — matches cervical bones
-            return bone_name.startswith("cervical_")
+            # e.g. 'neck' — matches cervical/atlas bones
+            return head in ("atlas", "cervical")
+        if joint_side.startswith("pelvis"):
+            return head in ("iliac", "pubic", "hip", "sacrum")
         _joint, side = parts
         if side not in ("l", "r"):
             return False
         key = f"_{side}"
-        if joint_side.startswith(("thigh", "shin")) and bone_name.split("_", 1)[0] in ("femur", "patella", "tibia", "fibula", "ankle"):
+        if joint_side.startswith(("thigh", "shin")) and head in ("femur", "patella", "knee", "tibia", "fibula", "ankle", "foot"):
             return bone_name.endswith(key)
-        if joint_side.startswith(("upper_arm", "forearm", "hand", "shoulder")) and bone_name.split("_", 1)[0] in ("humerus", "radius", "ulna", "wrist", "hand", "clavicle", "scapula"):
+        if joint_side.startswith(("upper_arm", "forearm", "hand", "shoulder")) and head in ("humerus", "elbow", "radius", "ulna", "carpal", "metacarpal", "clavicle", "scapula", "ac"):
             return bone_name.endswith(key)
         return False
 
-    def _settled_grade_for_bone(self, record):
-        if record["dislocated"]:
-            return "dislocated"
-        if record["peak_g"] >= 70.0:
-            return "comminuted"
-        if record["peak_g"] >= 35.0:
-            return "displaced"
-        if record["peak_g"] >= 20.0:
-            return "hairline"
-        if record["peak_g"] >= 8.0:
-            return "contusion"
-        return "intact"
+    def _grade_for_record(self, name, record):
+        bone = BONE_BY_NAME.get(name)
+        return grade_for(
+            record["peak_g"],
+            dislocated_joint=bool(record["dislocated"]),
+            ligament=bool(bone and bone.get("ligament")),
+        )
+
+    def _settled_grade_for_bone(self, record, name=None):
+        if name is None:
+            return record.get("grade", "intact")
+        grade = self._grade_for_record(name, record)
+        record["grade"] = grade
+        return grade
 
     def damage_report(self):
-        """Structured per-bone damage report."""
+        """Structured per-bone damage report + itemized hospital bill."""
         per_zone = {
             zone: dict(info) for zone, info in self._zone_hits.items()
         }
@@ -770,20 +838,30 @@ class Physics:
         for name, record in self._trauma.items():
             bones[name] = {
                 "label": _bone_label(name),
-                "grade": self._settled_grade_for_bone(record),
+                "grade": self._settled_grade_for_bone(record, name),
                 "peak_g": record["peak_g"],
                 "impulse_ns": record["impulse_ns"],
                 "impact_cause": record["impact_cause"],
                 "timestamp": record["timestamp"],
                 "group": BONE_BY_NAME[name]["group"],
+                "region": BONE_BY_NAME[name].get("region", ""),
                 "dislocated": bool(record["dislocated"]),
             }
+        records = {}
+        for name, record in self._trauma.items():
+            rec = dict(record)
+            rec["grade"] = self._settled_grade_for_bone(rec, name)
+            records[name] = rec
+        from simulations.ragdoll.backend.hospital import build_hospital_bill
+        bill = build_hospital_bill(ANATOMICAL_BONES, records)
         return {
             "hits": self._impact_count,
             "total_impact_speed": self._total_impact_speed,
             "peak_impact_speed": self.max_impact_speed,
             "per_zone": per_zone,
             "bones": bones,
+            "timeline": sorted(self._timeline, key=lambda e: e["t"]),
+            "hospital_bill": bill,
         }
 
     # -- main step ─────────────────────────────────────────────────────
@@ -831,6 +909,9 @@ class Physics:
                 node.set_velocity(pre_correction_vel[node.name], dt_sub)
             self._apply_collisions(dt_sub)
             self._apply_contact_damping(dt_sub)
+
+        self._apply_posture_springs()
+        self._apply_limb_separation()
 
         for node in self.nodes.values():
             velocity = node.velocity(dt_sub)
@@ -1003,6 +1084,168 @@ class Physics:
             child.x = joint.x + new_dir[0] * len_c
             child.y = joint.y + new_dir[1] * len_c
             child.z = joint.z + new_dir[2] * len_c
+
+    # -- posture & separation ───────────────────────────────────────────
+
+    # Natural airborne reflex targets (angle at the joint, radians).
+    _POSTURE_TARGETS = (
+        ("neck", "upper_chest", "head", 2.80),
+        ("shoulder_l", "upper_chest", "upper_arm_l", 1.75),
+        ("shoulder_r", "upper_chest", "upper_arm_r", 1.75),
+        ("upper_arm_l", "shoulder_l", "forearm_l", 2.30),
+        ("upper_arm_r", "shoulder_r", "forearm_r", 2.30),
+        ("thigh_l", "pelvis", "shin_l", 2.05),
+        ("thigh_r", "pelvis", "shin_r", 2.05),
+    )
+
+    def _apply_posture_springs(self):
+        """Passive muscle-tone springs toward a natural airborne reflex pose.
+
+        Knees slightly bent, elbows slightly flexed, shoulders open and the
+        spine gently stacked — keeps the ragdoll from locking into a stiff
+        board or tangling mid-air. No-op when settled or before launch.
+        """
+        if self.paused_before_launch or not self.launched:
+            return
+        if self.settled:
+            return
+
+        # Only apply muscle-tone while the ragdoll is airborne; on the ground
+        # and near rest the joint limits + collisions do the work.
+        max_speed = 0.0
+        for node in self.nodes.values():
+            v = node.velocity(PHYSICS_DT)
+            max_speed = max(max_speed, _length(v))
+        if max_speed < 0.30:
+            return
+
+        def _rotate_child_toward(joint, vp_dir, target):
+            child = self.nodes.get(child_name)
+            # direction from joint to child
+            vc = (child.x - joint.x, child.y - joint.y, child.z - joint.z)
+            vc_len = _length(vc)
+            if vc_len < 1e-6:
+                return
+            u_c = (vc[0] / vc_len, vc[1] / vc_len, vc[2] / vc_len)
+            u_p = vp_dir
+            cos_a = max(-1.0, min(1.0, _dot(u_p, u_c)))
+            angle = math.acos(cos_a)
+            error = target - angle
+            if abs(error) < 0.01:
+                return
+            rot = max(-0.10, min(0.10, error * 0.18))
+            axis = _cross(u_p, u_c)
+            axis_len = _length(axis)
+            if axis_len < 1e-6:
+                # Child antipodal/parallel to the parent (e.g. straight-up
+                # spawn pose): cross gives no rotation axis — pick any
+                # perpendicular axis so the spring does not stall.
+                reference = (1.0, 0.0, 0.0) if abs(u_p[0]) < 0.9 else (0.0, 1.0, 0.0)
+                axis = _cross(reference, u_p)
+                axis_len = _length(axis)
+                if axis_len < 1e-6:
+                    return
+                axis = (axis[0] / axis_len, axis[1] / axis_len, axis[2] / axis_len)
+            axis = (axis[0] / axis_len, axis[1] / axis_len, axis[2] / axis_len)
+            cos_r = math.cos(rot)
+            sin_r = math.sin(rot)
+            # Rodrigues rotation of vc about axis by rot
+            v_cross = _cross(axis, vc)
+            dot = _dot(axis, vc)
+            new_vc = (
+                vc[0] * cos_r + v_cross[0] * sin_r + axis[0] * dot * (1.0 - cos_r),
+                vc[1] * cos_r + v_cross[1] * sin_r + axis[1] * dot * (1.0 - cos_r),
+                vc[2] * cos_r + v_cross[2] * sin_r + axis[2] * dot * (1.0 - cos_r),
+            )
+            child.x = joint.x + new_vc[0]
+            child.y = joint.y + new_vc[1]
+            child.z = joint.z + new_vc[2]
+
+        for joint_name, parent_name, child_name, target in self._POSTURE_TARGETS:
+            joint = self.nodes.get(joint_name)
+            parent = self.nodes.get(parent_name)
+            child = self.nodes.get(child_name)
+            if joint is None or parent is None or child is None:
+                continue
+            vp = (parent.x - joint.x, parent.y - joint.y, parent.z - joint.z)
+            vp_len = _length(vp)
+            if vp_len < 1e-6:
+                continue
+            u_p = (vp[0] / vp_len, vp[1] / vp_len, vp[2] / vp_len)
+            _rotate_child_toward(joint, u_p, target)
+
+        # Spine gently stacks above the pelvis (subtle flex, not a stiff board).
+        pelvis = self.nodes.get("pelvis")
+        if pelvis is not None:
+            for name in ("mid_torso", "upper_chest"):
+                node = self.nodes.get(name)
+                if node is None:
+                    continue
+                node.x += (pelvis.x - node.x) * 0.05
+                node.z += (pelvis.z - node.z) * 0.05
+            mid = self.nodes.get("mid_torso")
+            if mid is not None:
+                head = self.nodes.get("head")
+                if head is not None:
+                    head.x += (mid.x - head.x) * 0.03
+                    head.z += (mid.z - head.z) * 0.03
+
+    _TORSO_NODES = ("neck", "upper_chest", "mid_torso", "pelvis")
+    _LIMB_NODES = ("shoulder_l", "shoulder_r", "upper_arm_l", "upper_arm_r",
+                   "forearm_l", "forearm_r", "hand_l", "hand_r",
+                   "thigh_l", "thigh_r", "shin_l", "shin_r",
+                   "foot_l", "foot_r")
+
+    def _apply_limb_separation(self):
+        """Push non-bonded limb/torso nodes apart when they overlap too much.
+
+        Keeps arms and legs from clipping inside the chest or each other,
+        settling naturally under gravity onto the ground contour.
+        """
+        if self.paused_before_launch or not self.launched:
+            return
+        nodes = self.nodes
+        # Exclude parent-child pairs (the 18 BONES).
+        from simulations.ragdoll.backend.models import BONES as _BONES
+        bonded = set()
+        for parent_name, child_name, _length_ in _BONES:
+            bonded.add((parent_name, child_name))
+            bonded.add((child_name, parent_name))
+
+        def _push(a_name, b_name, influence):
+            a = nodes.get(a_name); b = nodes.get(b_name)
+            if a is None or b is None:
+                return
+            d = (b.x - a.x, b.y - a.y, b.z - a.z)
+            dist = _length(d)
+            min_dist = (a.r + b.r) * influence
+            if dist < 1e-6:
+                # Overlapping exactly — nudge along +x to break the tie.
+                d = (0.001, 0.0, 0.0)
+                dist = 0.001
+            if dist >= min_dist:
+                return
+            push = (min_dist - dist) / 2.0
+            ux = d[0] / dist; uy = d[1] / dist; uz = d[2] / dist
+            a.x -= ux * push; a.y -= uy * push; a.z -= uz * push
+            b.x += ux * push; b.y += uy * push; b.z += uz * push
+
+        nodes_list = list(nodes)
+        for i, a_name in enumerate(nodes_list):
+            for b_name in nodes_list[i + 1:]:
+                if (a_name, b_name) in bonded:
+                    continue
+                a, b = nodes[a_name], nodes[b_name]
+                a_torso = a_name in self._TORSO_NODES
+                b_torso = b_name in self._TORSO_NODES
+                a_limb = a_name in self._LIMB_NODES
+                b_limb = b_name in self._LIMB_NODES
+                if not (a_limb or b_limb):
+                    continue
+                # Torso↔limb and limb↔limb separation
+                if a_torso and b_torso:
+                    continue
+                _push(a_name, b_name, 0.55)
 
     def _apply_contact_damping(self, dt):
         for node in self.nodes.values():
@@ -1218,15 +1461,6 @@ class Physics:
 
     def _apply_ground_rest(self, node, dt):
         if node._in_contact:
-            return
-        ground = self.ground
-        if ground is None:
-            return
-        gcx, _, gcz = ground["center"]
-        gx, _, gz = ground["size"]
-        if abs(node.x - gcx) > gx * 0.5 + node.r:
-            return
-        if abs(node.z - gcz) > gz * 0.5 + node.r:
             return
         if node.y > node.r + GROUND_REST_EPSILON:
             return
@@ -1570,20 +1804,36 @@ class Physics:
             "elapsed": self.elapsed,
         }
 
-    def preview_arc(self, steps=96, dt_preview=0.045, max_time=5.0):
-        """Parabolic trajectory preview from the spawn pose."""
-        preset = clamp_preset(self.preset)
-        pitch = math.radians(preset["angle_deg"])
-        yaw = math.radians(preset["yaw_deg"])
-        power = preset["power_mps"]
-        forward = (
-            math.sin(yaw) * math.cos(pitch),
-            math.sin(pitch),
-            math.cos(yaw) * math.cos(pitch),
-        )
-        launch_velocity = (forward[0] * power, forward[1] * power, forward[2] * power)
+    def preview_arc(self, steps=96, dt_preview=0.045, max_time=5.0, velocity=None):
+        """Parabolic trajectory preview from the spawn pose.
+
+        Accepts an explicit 3D velocity (slingshot launch); without it the
+        configured preset is used.
+        """
+        if velocity is not None:
+            try:
+                launch_velocity = (float(velocity[0]), float(velocity[1]), float(velocity[2]))
+            except (TypeError, ValueError, IndexError):
+                launch_velocity = (0.0, 0.0, 0.0)
+        else:
+            preset = clamp_preset(self.preset)
+            pitch = math.radians(preset["angle_deg"])
+            yaw = math.radians(preset["yaw_deg"])
+            power = preset["power_mps"]
+            forward = (
+                math.sin(yaw) * math.cos(pitch),
+                math.sin(pitch),
+                math.cos(yaw) * math.cos(pitch),
+            )
+            launch_velocity = (forward[0] * power, forward[1] * power, forward[2] * power)
         cm0 = self._initial_cm or self.center_of_mass()
         arc = []
+        # Exact analytic landing time: y(t) = cm_y + vy*t - 0.5*g*t^2.
+        cm_y = cm0[1]
+        vy = launch_velocity[1]
+        disc = vy * vy + 2.0 * GRAVITY * cm_y
+        land_t = (vy + math.sqrt(disc)) / GRAVITY if disc >= 0.0 else None
+
         t = 0.0
         step_count = 0
         while t <= max_time and step_count < steps:
@@ -1591,6 +1841,15 @@ class Physics:
             y = cm0[1] + launch_velocity[1] * t - 0.5 * GRAVITY * t * t
             z = cm0[2] + launch_velocity[2] * t
             if y <= 0.0 and t > 0.0:
+                # Land the arc exactly on the ground crossing so the preview
+                # always reaches the predicted landing spot.
+                if land_t is not None:
+                    arc.append({
+                        "x": cm0[0] + launch_velocity[0] * land_t,
+                        "y": 0.02,
+                        "z": cm0[2] + launch_velocity[2] * land_t,
+                        "t": land_t,
+                    })
                 break
             arc.append({"x": x, "y": y, "z": z, "t": t})
             t += dt_preview
@@ -1650,7 +1909,7 @@ class Physics:
                     "dx": spine_axis[0],
                     "dy": spine_axis[1],
                     "dz": spine_axis[2],
-                    "grade": self._settled_grade_for_bone(self._trauma[name]),
+                    "grade": self._settled_grade_for_bone(self._trauma[name], name),
                 })
                 continue
             seg = _PHYSICS_BONE_SEGMENTS.get(macro)
@@ -1697,7 +1956,7 @@ class Physics:
                 "dx": dx,
                 "dy": dy,
                 "dz": dz,
-                "grade": self._settled_grade_for_bone(self._trauma[name]),
+                "grade": self._settled_grade_for_bone(self._trauma[name], name),
             })
         return out
 

@@ -60,22 +60,19 @@ const tlMaxH = $('tl-maxh');
 const tlDist = $('tl-dist');
 const tlImpact = $('tl-impact');
 const tlHits = $('tl-hits');
-const sliders = { pitch: $('slider-pitch'), yaw: $('slider-yaw'), power: $('slider-power'), spin: $('slider-spin') };
-const sliderValues = { pitch: $('val-pitch'), yaw: $('val-yaw'), power: $('val-power'), spin: $('val-spin') };
-const launchBtn = $('launch-btn');
-const resetBtn = $('reset-btn');
-const pauseBtn = $('pause-btn');
+const resetSlingshotBtn = $('reset-slingshot-btn');
 const reportBtn = $('report-btn');
 const xrayBtn = $('xray-btn');
-const resetCamBtn = $('reset-cam-btn');
 const speedButtons = Array.from(document.querySelectorAll('.seg [data-speed]'));
 const worldSelect = $('world-select');
-const characterSelect = $('character-select');
 const reportCard = $('report-card');
 const reportSummary = $('report-summary');
 const reportDetail = $('report-detail');
 const bodyDiagramSvg = $('body-diagram-svg');
 const reportRelaunch = $('report-relaunch');
+const reportInvoiceTotal = $('invoice-total');
+const reportInvoiceMeta = $('invoice-meta');
+const reportInvoiceNote = $('invoice-note');
 
 // -----------------------------------------------------------------
 // Babylon.js engine, scene, camera
@@ -160,6 +157,7 @@ let paused = false;
 let simSpeed = 1.0;
 let xrayMode = false;
 let reportOpen = false;
+let reportAutoPrimed = false;
 let currentWorldId = null;
 let currentRagdollId = null;
 let loading = { arena: false, ragdoll: false };
@@ -346,6 +344,12 @@ async function loadArena(worldId) {
     }
 }
 
+function ensureSlingshotLazy() {
+    if (!slingshotGroup) {
+        try { ensureSlingshot(); } catch (e) { console.warn('slingshot build failed', e); }
+    }
+}
+
 async function loadRagdoll(ragdollId) {
     loading.ragdoll = true;
     try {
@@ -366,6 +370,7 @@ async function loadRagdoll(ragdollId) {
         currentRagdollId = ragdollId;
         // Transfer shadow casters for freshly loaded ragdoll
         applySkinMode();
+        ensureSlingshotLazy();
     } catch (err) {
         showAssetError(`Character '${ragdollId}' failed to load`, err);
         throw err;
@@ -560,6 +565,376 @@ function extrapolate(state, dt) {
 }
 
 // -----------------------------------------------------------------
+// Slingshot: 3D fork, elastic bands, pouch + live aim state
+// -----------------------------------------------------------------
+const SS = window.RagdollSlingshotMath;
+const aim = {
+    active: false,
+    rest: new BABYLON.Vector3(0, 1.95, 0),
+    pull: new BABYLON.Vector3(0, 0, 0),
+    pullRaw: new BABYLON.Vector3(0, 0, 0),
+    pointerSpeed: 0,
+    lastPoint: null,
+    lastMoveMs: 0,
+    planeNormal: null,
+    planePoint: null,
+    lastBailReason: null,
+};
+let aiming = false;          // is the user dragging the ragdoll right now
+let lastPreviewPostMs = 0;
+
+// Slingshot meshes (built lazily once the scene is ready)
+let slingshotGroup = null;
+let slingshotFork = null;      // TransformNode
+let ssForkTipL = null;
+let ssForkTipR = null;
+let ssPouch = null;
+let ssBandL = null;
+let ssBandR = null;
+let ssRing = null;
+let ringMaterial = null;
+const SS_REST = new BABYLON.Vector3(0, 1.95, 0);
+const SS_BASE_Y = 1.4;
+
+function ensureSlingshot() {
+    if (slingshotGroup) return;
+    slingshotGroup = new BABYLON.TransformNode('slingshot', scene);
+    // Fork base + two tilted prongs
+    const baseMat = new BABYLON.PBRMaterial('ss-base-mat', scene);
+    baseMat.albedoColor = new BABYLON.Color3(0.32, 0.24, 0.16);
+    baseMat.metallic = 0.25; baseMat.roughness = 0.6;
+
+    const base = BABYLON.MeshBuilder.CreateBox('ss-base', { width: 0.9, height: 0.12, depth: 0.5 }, scene);
+    base.position.set(0, SS_BASE_Y + 0.06, 0);
+    base.material = baseMat;
+    base.parent = slingshotGroup;
+    shadows.addShadowCaster(base, true);
+
+    const prongMat = new BABYLON.PBRMaterial('ss-prong-mat', scene);
+    prongMat.albedoColor = new BABYLON.Color3(0.42, 0.31, 0.19);
+    prongMat.metallic = 0.3; prongMat.roughness = 0.55;
+
+    for (const side of [-1, 1]) {
+        const prong = BABYLON.MeshBuilder.CreateCylinder('ss-prong-' + side,
+            { diameter: 0.11, height: 0.86, tessellation: 10 }, scene);
+        prong.position.set(side * 0.32, SS_BASE_Y + 0.12 + 0.43, 0);
+        prong.rotation.z = side * -0.22;
+        prong.rotation.x = -0.10;
+        prong.material = prongMat;
+        prong.parent = slingshotGroup;
+        shadows.addShadowCaster(prong, true);
+        // Deterministic tip offset matching the lean above.
+        const tip = new BABYLON.Vector3(side * Math.sin(0.22) * 0.43, Math.cos(0.22) * 0.43, -0.10 * 0.43)
+            .add(prong.position);
+        if (side < 0) ssForkTipL = tip; else ssForkTipR = tip;
+    }
+
+    // Pouch: a small horizontal bar at chest height
+    const pouchMat = new BABYLON.PBRMaterial('ss-pouch-mat', scene);
+    pouchMat.albedoColor = new BABYLON.Color3(0.22, 0.16, 0.11);
+    pouchMat.metallic = 0.2; pouchMat.roughness = 0.5;
+    ssPouch = BABYLON.MeshBuilder.CreateBox('ss-pouch', { width: 0.52, height: 0.09, depth: 0.16 }, scene);
+    ssPouch.material = pouchMat;
+    ssPouch.position.copyFrom(SS_REST);
+    ssPouch.parent = slingshotGroup;
+    shadows.addShadowCaster(ssPouch, true);
+
+    // Elastic bands: thin boxes oriented along the elastic strand.
+    const bandMat = new BABYLON.StandardMaterial('ss-band-mat', scene);
+    bandMat.diffuseColor = new BABYLON.Color3(0.78, 0.24, 0.20);
+    bandMat.specularColor = new BABYLON.Color3(0.05, 0.05, 0.05);
+    ssBandL = BABYLON.MeshBuilder.CreateBox('ss-band-l', { width: 0.05, height: 0.05, depth: 1 }, scene);
+    ssBandL.material = bandMat;
+    ssBandL.isPickable = false;
+    ssBandR = BABYLON.MeshBuilder.CreateBox('ss-band-r', { width: 0.05, height: 0.05, depth: 1 }, scene);
+    ssBandR.material = bandMat;
+    ssBandR.isPickable = false;
+
+    // Target ring for the predicted impact (only shown while aiming)
+    ringMaterial = new BABYLON.StandardMaterial('ss-ring-mat', scene);
+    ringMaterial.emissiveColor = new BABYLON.Color3(0.99, 0.83, 0.30);
+    ringMaterial.disableLighting = true;
+    ringMaterial.alphaMode = BABYLON.Engine.ALPHA_ADD;
+    ringMaterial.alpha = 0.85;
+    ssRing = BABYLON.MeshBuilder.CreateDisc('ss-ring', { radius: 0.22, tessellation: 28 }, scene);
+    ssRing.rotation.x = Math.PI / 2;
+    ssRing.material = ringMaterial;
+    ssRing.isPickable = false;
+    ssRing.isVisible = false;
+}
+
+function syncBand(band, tip, pouch) {
+    const dir = pouch.subtract(tip);
+    const len = dir.length();
+    if (len < 0.02) { band.isVisible = false; return; }
+    band.isVisible = true;
+    band.position.copyFrom(tip.add(pouch).scale(0.5));
+    band.lookAt(pouch);
+    band.scaling.set(1, 1, len);
+}
+
+function syncSlingshotVisuals(pull) {
+    if (!slingshotGroup) return;
+    const pouchPos = SS_REST.add(pull);
+    ssPouch.position.set(pouchPos.x, pouchPos.y, pouchPos.z);
+    syncBand(ssBandL, ssForkTipL, pouchPos);
+    syncBand(ssBandR, ssForkTipR, pouchPos);
+}
+
+// ---------- aim lifecycle ----------
+function isSlingshotTarget(meshName) {
+    if (!meshName) return false;
+    return limbMeshes.has(meshName) || pickMatchesSlingshot(meshName);
+}
+
+function pointerRay(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    return scene.createPickingRay(x, y, BABYLON.Matrix.IdentityReadOnly, camera);
+}
+
+function restPointWorld() {
+    const sp = latestState && latestState.spawn_point;
+    // Empty canvas drag still needs a valid plane: fall back to a stable point.
+    if (sp) return new BABYLON.Vector3(sp.x, (sp.y || 1.5) + 0.45, sp.z || 0);
+    return new BABYLON.Vector3(0, 1.95, 0);
+}
+
+function aimPlaneFrom(rest) {
+    // Plane facing the camera through the rest point.
+    const fwd = camera.target.subtract(camera.position).normalize();
+    return { normal: fwd, point: rest.clone() };
+}
+
+function aimPointOnPlane(raw) {
+    // Ray-plane intersection (analytic). Returns Vector3 or null.
+    const plane = aim.plane;
+    if (!plane) return null;
+    const denom = raw.direction.dot(plane.normal);
+    if (Math.abs(denom) < 1e-8) return null;
+    const toP = plane.point.subtract(raw.origin);
+    const t = toP.dot(plane.normal) / denom;
+    if (t <= 0) return null;
+    return raw.origin.add(raw.direction.scale(t));
+}
+
+function pointerOnCanvas(event) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+}
+
+function startAim(event) {
+    if (aiming) return;
+    if (latestState && latestState.launched && !latestState.settled) return; // mid-flight
+    if (latestState && latestState.settled) {
+        // Grab the ragdoll after a landing: reload the slingshot then aim.
+        resetFlightSilently();
+    }
+    setReportOpen(false); // clear the panel so it cannot occlude the 3D aim view
+    aiming = true;
+    aim.active = true;
+    const rest = restPointWorld();
+    // Pull is measured from the pouch/rest; the ragdoll is visual-offset only.
+    SS_REST.set(rest.x, rest.y, rest.z);
+    aim.rest = rest;
+    aim.pull.set(0, 0, 0);
+    aim.pullRaw.set(0, 0, 0);
+    aim.pointerSpeed = 0;
+    aim.lastPoint = null;
+    aim.lastMoveMs = performance.now();
+    aim.plane = aimPlaneFrom(rest);
+    camera.detachControl(canvas);
+}
+
+function updateAim(event) {
+    if (!aiming) return;
+    const raw = pointerRay(event.clientX, event.clientY);
+    const point = aimPointOnPlane(raw);
+    if (!point) {
+        aim.lastBailReason = raw ? 't<=0 or denom~0' : 'no ray';
+        return;
+    }
+    aim.lastBailReason = null;
+    const now = performance.now();
+    if (aim.lastPoint && now - aim.lastMoveMs > 0) {
+        const dtm = Math.max(1, now - aim.lastMoveMs) / 1000;
+        const dist = aim.lastPoint.subtract(point).length();
+        aim.pointerSpeed = aim.pointerSpeed * 0.4 + (dist / dtm) * 0.6;
+    }
+    aim.lastPoint = point.clone();
+    aim.lastMoveMs = now;
+    const pull = point.subtract(aim.rest);
+    const clamped = clampPullVec(pull);
+    aim.pullRaw.set(clamped[0], clamped[1], clamped[2]);
+    if (now - lastPreviewPostMs > 80) {
+        lastPreviewPostMs = now;
+        const vel = SS.launchVelocity([aim.pullRaw.x, aim.pullRaw.y, aim.pullRaw.z]);
+        postControl({ action: 'preview', velocity: vel });
+    }
+}
+
+function smoothAimPull(dt) {
+    // Ease the displayed pull toward the raw target (fast snap).
+    const k = 1 - Math.exp(-dt * 22);
+    aim.pull.x += (aim.pullRaw.x - aim.pull.x) * k;
+    aim.pull.y += (aim.pullRaw.y - aim.pull.y) * k;
+    aim.pull.z += (aim.pullRaw.z - aim.pull.z) * k;
+    syncSlingshotVisuals(aim.pull);
+}
+
+function endAim(cancelled) {
+    if (!aiming) return;
+    aiming = false;
+    aim.active = false;
+    const pullSnapshot = [aim.pullRaw.x, aim.pullRaw.y, aim.pullRaw.z];
+    const mag = Math.hypot(pullSnapshot[0], pullSnapshot[1], pullSnapshot[2]);
+    camera.attachControl(canvas, true);
+    aim.pullRaw.set(0, 0, 0);
+    ssRing && (ssRing.isVisible = false);
+    if (cancelled) {
+        return;
+    }
+    if (mag < 0.15) { return; } // too small: cancel like a weak flick
+    const velocity = SS.launchVelocity(pullSnapshot);
+    const spin = SS.spinRads(pullSnapshot, Math.min(12, aim.pointerSpeed * 0.5));
+    if (!SS.isLaunchable(velocity)) {
+        statusText.textContent = 'Pull too weak to launch';
+        statusPill.className = 'pill pre'; statusPill.textContent = 'Aim';
+        return;
+    }
+    postControl({ action: 'launch', velocity, spin_rads: spin }).then((body) => {
+        if (!body || !body.launched) {
+            statusText.textContent = 'Launch failed — adjust the aim and retry';
+            statusPill.className = 'pill paused';
+        }
+    });
+}
+
+function clampPullVec(pull) {
+    const mag = pull.length();
+    if (mag <= SS.MAX_PULL) return [pull.x, pull.y, pull.z];
+    const k = SS.MAX_PULL / mag;
+    return [pull.x * k, pull.y * k, pull.z * k];
+}
+
+// First point along the arc where the ragdoll would land: the earliest
+// obstacle hit (ray-AABB) or ground crossing, whichever comes first. Falls
+// back to the arc's last point when the preview never leaves the air.
+function firstArcHit(points) {
+    const obs = getObstacleList();
+    const n = points.length;
+    let best = null;   // { arc, x, y, z }
+    let arc = 0;
+    for (let i = 1; i < n; i++) {
+        const a = points[i - 1], b = points[i];
+        const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        const segLen = Math.hypot(dx, dy, dz);
+        if (segLen < 1e-9) continue;
+        const dir = [dx / segLen, dy / segLen, dz / segLen];
+        // Ground crossing
+        if (a.y > 0 && b.y <= 0) {
+            const frac = a.y / (a.y - b.y);
+            const cand = { arc: arc + frac * segLen, x: a.x + dx * frac, y: 0.02, z: a.z + dz * frac };
+            if (!best || cand.arc < best.arc) best = cand;
+        }
+        // Obstacle crossings along this segment
+        for (const entry of obs) {
+            const t = C.rayIntersectAABB([a.x, a.y, a.z], dir, { min: entry.min, max: entry.max });
+            if (t !== null && t > 0 && t < segLen) {
+                const cand = { arc: arc + t, x: a.x + dir[0] * t, y: a.y + dir[1] * t, z: a.z + dir[2] * t };
+                if (!best || cand.arc < best.arc) best = cand;
+            }
+        }
+        arc += segLen;
+    }
+    if (best) return best;
+    const last = points[n - 1];
+    return { x: last.x, y: Math.max(0.02, last.y), z: last.z };
+}
+
+function updateTargetRing(points) {
+    if (!ssRing) return;
+    if (!aiming || !points || points.length < 2) { ssRing.isVisible = false; return; }
+    const impact = firstArcHit(points);
+    if (!impact) { ssRing.isVisible = false; return; }
+    ssRing.position.set(impact.x, impact.y, impact.z);
+    const pulse = 1 + 0.10 * Math.sin(performance.now() * 0.008);
+    ssRing.scaling.setAll(pulse);
+    ssRing.isVisible = true;
+}
+
+// Ease the pouch/pull toward the raw target and push visuals every frame.
+function tickSlingshot(dt) {
+    if (!aiming) aim.pullRaw.set(0, 0, 0);
+    const k = 1 - Math.exp(-dt * 22);
+    aim.pull.x += (aim.pullRaw.x - aim.pull.x) * k;
+    aim.pull.y += (aim.pullRaw.y - aim.pull.y) * k;
+    aim.pull.z += (aim.pullRaw.z - aim.pull.z) * k;
+    if (slingshotGroup) syncSlingshotVisuals(aim.pull);
+    if (aiming && latestState && latestState.preview) {
+        updateTargetRing(latestState.preview);
+    } else if (ssRing) {
+        ssRing.isVisible = false;
+    }
+}
+
+// Debug/test handle for headless verification (mirrors window.__ragdoll).
+window.__aimDebug = {
+    get aiming() { return aiming; },
+    get pullRaw() { return [aim.pullRaw.x, aim.pullRaw.y, aim.pullRaw.z]; },
+    get pull() { return [aim.pull.x, aim.pull.y, aim.pull.z]; },
+    get lastPreviewPostMs() { return lastPreviewPostMs; },
+    get plane() { return aim.plane ? { normal: [aim.plane.normal.x, aim.plane.normal.y, aim.plane.normal.z], point: [aim.plane.point.x, aim.plane.point.y, aim.plane.point.z] } : null; },
+    get lastBailReason() { return aim.lastBailReason; },
+    get ringVisible() { return ssRing ? ssRing.isVisible : false; },
+    get ringPos() { return ssRing ? [ssRing.position.x, ssRing.position.y, ssRing.position.z] : null; },
+};
+
+// Slingshot pointer interaction — unified mouse/touch via pointer events.
+function attachSlingshotInput() {
+    // Window-capture phase: we never let the camera's own handler see a drag
+    // that started on the ragdoll — that is what makes the slingshot feel
+    // like one instrument rather than competing with the camera.
+    window.addEventListener('pointerdown', (event) => {
+        if (event.pointerType !== 'mouse') event.preventDefault();
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        const rect = canvas.getBoundingClientRect();
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+        if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
+        let picked = null;
+        try {
+            picked = scene.pick(x, y, (m) => m instanceof BABYLON.Mesh && isSlingshotTarget(m.name));
+        } catch (e) { picked = null; }
+        if (!picked || !picked.pickedMesh) return; // camera orbit proceeds
+        event.stopPropagation();
+        startAim(event);
+    }, { capture: true, passive: false });
+
+    window.addEventListener('pointermove', (event) => {
+        if (!aiming) return;
+        event.stopPropagation();
+        updateAim(event);
+    }, { capture: true, passive: true });
+
+    window.addEventListener('pointerup', (event) => {
+        if (!aiming) return;
+        event.stopPropagation();
+        endAim(false);
+    }, { capture: true, passive: true });
+
+    window.addEventListener('pointercancel', () => {
+        if (!aiming) return;
+        endAim(true);
+    }, { capture: true, passive: true });
+}
+
+function pickMatchesSlingshot(name) {
+    return name.startsWith('ss-prong') || name === 'ss-pouch' || name === 'ss-base';
+}
+
+// -----------------------------------------------------------------
 // Server connection: EventSource primary, /ragdoll/state fallback
 // -----------------------------------------------------------------
 function sendSnapshot(state) {
@@ -579,14 +954,13 @@ function sendSnapshot(state) {
     }
 
     buildBodyDiagram(state.bones);
+    updateInvoiceCard();
     updateReportSummary(state);
     updateReportDetail();
     updateTelemetry(state);
-    buildTrajectoryLine(state.preview);
-    pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+    buildTrajectoryLine(aiming ? state.preview : null);
     syncSpeedButtons();
     if (state.world_id && state.world_id !== worldSelect.value && !loading.arena) worldSelect.value = state.world_id;
-    if (state.ragdoll_id && state.ragdoll_id !== characterSelect.value && !loading.ragdoll) characterSelect.value = state.ragdoll_id;
     syncHotReload(state);
     updateConnectionPill(true);
 }
@@ -669,22 +1043,30 @@ function syncHotReload(state) {
 // Trajectory preview line
 // -----------------------------------------------------------------
 function buildTrajectoryLine(preview) {
-    const signature = preview && preview.length ? `${preview.length}:${preview[0].x.toFixed(2)}:${preview[0].y.toFixed(2)}` : '';
+    const signature = preview && preview.length ? `${preview.length}:${preview[0].x.toFixed(2)}:${preview[0].y.toFixed(2)}:${preview[preview.length - 1].x.toFixed(2)}:${preview[preview.length - 1].z.toFixed(2)}` : '';
     if (signature === previewSignature) return;
     previewSignature = signature;
     if (trajectoryLine) { try { trajectoryLine.dispose(); } catch (e) {} trajectoryLine = null; }
     if (!preview || preview.length < 2) return;
     const pts = preview.map(p => new BABYLON.Vector3(p.x, p.y, p.z));
-    const line = BABYLON.MeshBuilder.CreateLines('trajectory', { points: pts }, scene);
-    line.color = new BABYLON.Color3(0.99, 0.83, 0.30);
+    // Dashed tube-style ribbon: crisp ballistic arc with a visible head.
+    const line = BABYLON.MeshBuilder.CreateDashedLines('trajectory', {
+        points: pts,
+        dashSize: 0.5,
+        gapSize: 0.42,
+        thickness: 6,
+        color: new BABYLON.Color3(0.99, 0.83, 0.30),
+        solidity: 0.9,
+        glowTexture: '',
+    }, scene);
     line.isPickable = false;
+    // Uniform per-segment alpha so the dash ends don't fake a gradient.
     try {
         line.material = new BABYLON.StandardMaterial('trajectory-mat', scene);
         line.material.emissiveColor = new BABYLON.Color3(0.99, 0.83, 0.30);
         line.material.disableLighting = true;
         line.material.alphaMode = BABYLON.Engine.ALPHA_ADD;
     } catch (e) { /* leave default line material */ }
-    // collider-free ribbon through default materials
     trajectoryLine = line;
 }
 
@@ -1165,6 +1547,7 @@ function cameraRig(state, dt) {
     lastGaugedSpeed = speed;
 
     const landed = !!state.settled || (!!state.launched && speed < C.LANDING_SPEED_THRESHOLD);
+    const ready = !state.launched;                 // slingshot loaded, awaiting flight
     const now = performance.now();
 
     if (landed && !cameraState.wasLanded) {
@@ -1174,9 +1557,50 @@ function cameraRig(state, dt) {
     }
     cameraState.wasLanded = landed;
 
+    // -- aiming: freeze the camera entirely (the user is pulling the slingshot)
+    if (aiming) {
+        return cameraState.radius;
+    }
+
+    if (ready) {
+        // Pre-launch framing: slightly offset rear three-quarter view.
+        const desiredRadius = C.PRE_LAUNCH_RADIUS;
+        const desiredAlpha = (C.PRE_LAUNCH_ALPHA_DEG * Math.PI / 180);
+        const desiredBeta = (90 - C.PRE_LAUNCH_ELEVATION_DEG) * Math.PI / 180;
+        const userHoldMs = now - lastUserRotateMs;
+        const targetDesired = [mid[0], mid[1], mid[2]];
+        const smoothed = C.smoothDamp3(
+            [cameraState.targetPos.x, cameraState.targetPos.y, cameraState.targetPos.z],
+            targetDesired,
+            [cameraState.targetVel.x, cameraState.targetVel.y, cameraState.targetVel.z],
+            0.085, dt);
+        cameraState.targetPos.set(smoothed.position[0], smoothed.position[1], smoothed.position[2]);
+        cameraState.targetVel.set(smoothed.velocity[0], smoothed.velocity[1], smoothed.velocity[2]);
+        camera.target.set(cameraState.targetPos.x, cameraState.targetPos.y, cameraState.targetPos.z);
+        // Radius grace: user pinching/orbiting keeps their view.
+        if (userHoldMs > 450) {
+            const r = C.smoothDamp1(cameraState.radius, desiredRadius, cameraState.radiusVelocity, 0.18, dt);
+            cameraState.radius = r[0];
+            cameraState.radiusVelocity = r[1];
+            camera.radius = cameraState.radius;
+            const b = C.smoothDamp1(camera.beta, desiredBeta, cameraState.betaVelocity, 0.40, dt);
+            cameraState.betaVelocity = b[1];
+            camera.beta = b[0];
+            let delta = desiredAlpha - camera.alpha;
+            delta = Math.atan2(Math.sin(delta), Math.cos(delta));
+            const a = C.smoothDamp1(camera.alpha, camera.alpha + delta, cameraState.alphaVelocity, 0.40, dt);
+            cameraState.alphaVelocity = a[1];
+            camera.alpha = a[0];
+        } else {
+            cameraState.radius = camera.radius;
+            cameraState.radiusVelocity = 0;
+        }
+        return cameraState.radius;
+    }
+
     const maxHeight = (state.telemetry && state.telemetry.max_height) || pelvis.y;
     const desiredRadius = landed
-        ? Math.min(C.followDistance(speed, maxHeight), 10.5)
+        ? Math.min(C.followDistance(speed, maxHeight), C.LANDING_MAX_RADIUS)
         : C.followDistance(speed, maxHeight);
 
     // -- smoothed look-ahead target
@@ -1295,15 +1719,18 @@ function updateTelemetry(state) {
     const hits = (tel.ground_hits || 0) + (tel.ramp_hits || 0) + (tel.launcher_hits || 0) + (tel.obstacle_hits || 0);
     tlHits.textContent = `${hits}`;
 
-    if (!state.launched) {
-        statusPill.className = 'pill pre'; statusPill.textContent = 'Pre-launch';
-        statusText.textContent = 'Ready — drag sliders, then Launch';
+    if (aiming) {
+        statusPill.className = 'pill pre'; statusPill.textContent = 'Aim';
+        statusText.textContent = 'Pull the ragdoll back — release to launch';
+    } else if (!state.launched) {
+        statusPill.className = 'pill pre'; statusPill.textContent = 'Ready';
+        statusText.textContent = 'Drag the ragdoll in the slingshot to aim';
     } else if (state.paused) {
         statusPill.className = 'pill paused'; statusPill.textContent = 'Paused';
         statusText.textContent = 'Paused by user';
     } else if (state.settled) {
         statusPill.className = 'pill settled'; statusPill.textContent = 'Settled';
-        statusText.textContent = 'Ragdoll landed — Reset or Launch again';
+        statusText.textContent = 'Ragdoll landed — press R to reload the slingshot';
     } else {
         statusPill.className = 'pill flight'; statusPill.textContent = 'In flight';
         statusText.textContent = 'Flying';
@@ -1317,29 +1744,70 @@ function boneLateral(name) {
     return 0;
 }
 function schematicBonePos(name, lat) {
-    if (name === 'cranium') return [100, 22];
-    if (name === 'mandible') return [100, 42];
-    if (name.startsWith('cervical_')) return [100, 57 + parseInt(name.split('_')[1], 10) * 5.5];
-    if (name.startsWith('thoracic_')) return [100, 104 + parseInt(name.split('_')[1], 10) * 6.2];
-    if (name.startsWith('lumbar_')) return [100, 182 + parseInt(name.split('_')[1], 10) * 6.0];
-    if (name === 'sacrum') return [100, 216];
-    if (name === 'sternum') return [100, 148];
-    if (name === 'upper_ribcage_l' || name === 'upper_ribcage_r') return [100 + (name.endsWith('_l') ? -1 : 1) * 30, 128];
-    if (name === 'lower_ribcage_l' || name === 'lower_ribcage_r') return [100 + (name.endsWith('_l') ? -1 : 1) * 28, 168];
-    if (name === 'clavicle_l' || name === 'clavicle_r') return [100 + (name.endsWith('_l') ? -1 : 1) * 35, 104];
-    if (name === 'scapula_l' || name === 'scapula_r') return [100 + (name.endsWith('_l') ? -1 : 1) * 41, 120];
-    if (name === 'ilium_l' || name === 'ilium_r') return [100 + (name.endsWith('_l') ? -1 : 1) * 15, 232];
-    if (name.startsWith('humerus_')) return [100 + lat * 57, 148];
-    if (name.startsWith('radius_')) return [100 + lat * 57, 182];
-    if (name.startsWith('ulna_')) return [100 + lat * 63, 184];
-    if (name.startsWith('wrist_')) return [100 + lat * 59, 206];
-    if (name.startsWith('hand_')) return [100 + lat * 59, 230];
-    if (name.startsWith('femur_')) return [100 + lat * 19, 262];
-    if (name.startsWith('patella_')) return [100 + lat * 19, 292];
-    if (name.startsWith('tibia_')) return [100 + lat * 20, 322];
-    if (name.startsWith('fibula_')) return [100 + lat * 25, 324];
-    if (name.startsWith('ankle_')) return [100 + lat * 20, 344];
-    if (name.startsWith('foot_')) return [100 + lat * 22, 364];
+    const H = {  // head block (y 8-40)
+        frontal_bone: [88, 12], parietal_temporal: [112, 12],
+        occipital_base: [88, 23], mandible: [112, 23],
+        zygomatic_maxilla: [88, 34], intracranial_zone: [112, 34],
+    };
+    if (H[name]) return H[name];
+    if (name === 'atlas_axis') return [100, 45];
+    if (name.startsWith('cervical_')) return [100, 50 + (parseInt(name.split('_')[1], 10) - 3) * 4.5];
+    if (name.startsWith('thoracic_')) {
+        const n = parseInt(name.split('_')[1], 10);
+        if (n <= 6) return [100, 66 + (n - 1) * 8];
+        return [100, 112 + (n - 7) * 6.5];
+    }
+    if (name.startsWith('lumbar_')) return [100, 154 + (parseInt(name.split('_')[1], 10) - 1) * 6.5];
+    if (name === 'sacrum_coccyx') return [100, 190];
+    if (name === 'manubrium') return [100, 92];
+    if (name === 'sternum_body') return [100, 108];
+    if (name === 'upper_ribs_l') return [56, 84];
+    if (name === 'upper_ribs_r') return [144, 84];
+    if (name === 'mid_ribs_l') return [56, 106];
+    if (name === 'mid_ribs_r') return [144, 106];
+    if (name === 'floating_ribs_l') return [56, 126];
+    if (name === 'floating_ribs_r') return [144, 126];
+    if (name === 'clavicle_l') return [76, 62];
+    if (name === 'clavicle_r') return [124, 62];
+    if (name === 'scapula_l') return [66, 88];
+    if (name === 'scapula_r') return [134, 88];
+    if (name === 'ac_joint_l') return [62, 70];
+    if (name === 'ac_joint_r') return [138, 70];
+    const side = name.endsWith('_l') ? -1 : (name.endsWith('_r') ? 1 : 0);
+    const XL = 52, XR = 148;   // left/right arm column
+    if (name === 'humerus_l') return [XL - 6, 96];
+    if (name === 'humerus_r') return [XR + 6, 96];
+    if (name === 'elbow_olecranon_l') return [XL - 8, 132];
+    if (name === 'elbow_olecranon_r') return [XR + 8, 132];
+    if (name === 'radius_l') return [XL - 8, 150];
+    if (name === 'radius_r') return [XR + 8, 150];
+    if (name === 'ulna_l') return [XL - 2, 154];
+    if (name === 'ulna_r') return [XR + 2, 154];
+    if (name === 'carpal_wrist_l') return [XL - 6, 170];
+    if (name === 'carpal_wrist_r') return [XR + 6, 170];
+    if (name === 'metacarpal_hand_l') return [XL - 6, 188];
+    if (name === 'metacarpal_hand_r') return [XR + 6, 188];
+    if (name === 'iliac_crest_l') return [86, 228];
+    if (name === 'iliac_crest_r') return [114, 228];
+    if (name === 'pubic_rami') return [100, 226];
+    if (name === 'hip_joint_l') return [80, 236];
+    if (name === 'hip_joint_r') return [120, 236];
+    if (name === 'femur_neck_l') return [82, 254];
+    if (name === 'femur_neck_r') return [118, 254];
+    if (name === 'femur_shaft_l') return [82, 272];
+    if (name === 'femur_shaft_r') return [118, 272];
+    if (name === 'patella_l') return [82, 294];
+    if (name === 'patella_r') return [118, 294];
+    if (name === 'knee_lig_l') return [82, 306];
+    if (name === 'knee_lig_r') return [118, 306];
+    if (name === 'tibia_l') return [84, 322];
+    if (name === 'tibia_r') return [116, 322];
+    if (name === 'fibula_l') return [88, 326];
+    if (name === 'fibula_r') return [112, 326];
+    if (name === 'ankle_l') return [80, 348];
+    if (name === 'ankle_r') return [120, 348];
+    if (name === 'foot_l') return [78, 366];
+    if (name === 'foot_r') return [122, 366];
     return [100, 200];
 }
 
@@ -1411,6 +1879,45 @@ function buildBodyDiagram(bones) {
     syncDiagramSelection();
 }
 
+function fmtMoney(n) {
+    return '$' + Math.round(n || 0).toLocaleString('en-US');
+}
+
+function updateInvoiceCard() {
+    if (!reportInvoiceTotal) return;
+    const bill = (latestState && latestState.damage_report || {}).hospital_bill || null;
+    if (!bill || !bill.injured_count) {
+        reportInvoiceTotal.textContent = '$0';
+        reportInvoiceMeta.innerHTML = '';
+        reportInvoiceNote.textContent = 'No injuries recorded — run a launch to see the itemized hospital invoice.';
+        reportInvoiceNote.classList.remove('warn');
+        return;
+    }
+    reportInvoiceTotal.textContent = fmtMoney(bill.total_hospital_cost);
+    const sev = bill.severity_score != null ? bill.severity_score.toFixed(1) : '0.0';
+    const stayDays = bill.stay_days || 0;
+    const recDays = bill.estimated_recovery_days || 0;
+    const stayFee = bill.stay_fee || 0;
+    const diagnostics = bill.diagnostics || 0;
+    reportInvoiceMeta.innerHTML = [
+        `<span class="chip">Injured <b>${bill.injured_count}</b></span>`,
+        `<span class="chip">Severity <b>${sev}/100</b></span>`,
+        `<span class="chip">Stay <b>${stayDays}d</b></span>`,
+        `<span class="chip">Recovery <b>${recDays}d</b></span>`,
+        `<span class="chip">Diagnostics <b>${fmtMoney(diagnostics)}</b></span>`,
+        `<span class="chip">Stay fee <b>${fmtMoney(stayFee)}</b></span>`,
+    ].join('');
+    reportInvoiceNote.textContent = `${bill.line_item_count || bill.injured_count} itemized procedure${bill.injured_count === 1 ? '' : 's'} · peak ${(bill.peak_g_max || 0).toFixed(1)} g · stay ${stayDays}d × $2,400/day`;
+}
+
+function timelineItem(entry) {
+    const bones = (entry.bones || []);
+    const bonesLabel = bones.length
+        ? bones.slice(0, 4).join(', ') + (bones.length > 4 ? ` +${bones.length - 4} more` : '')
+        : '—';
+    return `<div class="timeline-entry"><span class="t">${entry.t.toFixed(2)}s</span> · ${entry.cause || entry.kind}<br><span class="bone">${bonesLabel}</span><br>peak ${(entry.peak_g || 0).toFixed(1)} g</div>`;
+}
+
 function updateReportSummary(state) {
     const report = state.damage_report || {};
     const bones = state.bones || [];
@@ -1433,32 +1940,48 @@ function updateReportDetail() {
     const report = latestState.damage_report || {};
     const wantName = hoveredBoneName || selectedBoneName;
     const bone = bones.find(b => b.name === wantName);
-    if (!bone) {
-        const injured = bones.filter(b => b.grade !== 'intact');
-        const severe = bones.filter(b => SEVERE_GRADES.has(b.grade));
-        reportDetail.innerHTML = `
-            <div class="empty">
-                ${injured.length ? `${injured.length} bone${injured.length === 1 ? '' : 's'} injured${severe.length ? ` — ${severe.length} severe` : ''}` : 'No bone injuries this run'}<br><br>Hover or click a bone to inspect it.'}
-            </div>`;
-        return;
-    }
-    const rec = (report.bones || {})[wantName];
-    const grade = bone.grade || 'intact';
-    const col = '#' + (GRADE_COLORS[grade] || GRADE_COLORS.intact).toString(16).padStart(6, '0');
-    const cause = rec && rec.impact_cause ? rec.impact_cause : '—';
-    const peakG = rec && rec.peak_g !== undefined ? rec.peak_g : 0.0;
-    const impulse = rec && rec.impulse_ns !== undefined ? rec.impulse_ns : 0.0;
-    const ts = rec && rec.timestamp !== undefined ? rec.timestamp.toFixed(2) : '—';
-    reportDetail.innerHTML = `
+    const bill = report.hospital_bill || null;
+    let itemsHtml = '';
+    if (bone) {
+        const rec = (report.bones || {})[wantName];
+        const grade = bone.grade || 'intact';
+        const col = '#' + (GRADE_COLORS[grade] || GRADE_COLORS.intact).toString(16).padStart(6, '0');
+        const cause = rec && rec.impact_cause ? rec.impact_cause : '—';
+        const peakG = rec && rec.peak_g !== undefined ? rec.peak_g : 0.0;
+        const impulse = rec && rec.impulse_ns !== undefined ? rec.impulse_ns : 0.0;
+        const ts = rec && rec.timestamp !== undefined && rec.timestamp !== null ? rec.timestamp.toFixed(2) : '—';
+        const billLine = bill && (bill.line_items || []).find(li => li.bone === wantName);
+        let billRows = '';
+        if (billLine) {
+            billRows = `
+            <div class="row"><span class="k">Treatment</span><span>${billLine.procedure}</span></div>
+            <div class="row"><span class="k">Cost</span><span class="cost">${fmtMoney(billLine.cost)}</span></div>
+            <div class="row"><span class="k">Recovery</span><span>${billLine.recovery_days} d</span></div>`;
+        } else if (grade !== 'intact') {
+            billRows = '<div class="row"><span class="k">Treatment</span><span>— (no cost line)</span></div>';
+        }
+        itemsHtml = `
         <h4>${bone.label || bone.name}</h4>
         <span class="grade-badge" style="background:${col}22; color:${col}; border:1px solid ${col}88;">${GRADE_LABELS_UI[grade] || grade}</span>
+        <div class="row"><span class="k">Region</span><span>${(rec && rec.region) || bone.region || bone.group}</span></div>
         <div class="row"><span class="k">Peak G</span><span>${peakG.toFixed(1)} g</span></div>
         <div class="row"><span class="k">Impulse</span><span>${impulse.toFixed(1)} N·s</span></div>
         <div class="row"><span class="k">Cause</span><span>${cause}</span></div>
-        <div class="row"><span class="k">Timestamp</span><span>${ts} s</span></div>
+        <div class="row"><span class="k">Time</span><span>${ts} s</span></div>
         <div class="row"><span class="k">Group</span><span>${bone.group}</span></div>
         <div class="row"><span class="k">Lateral</span><span>${bone.lateral > 0 ? 'Right' : (bone.lateral < 0 ? 'Left' : 'Center')}</span></div>
-        ${rec && rec.dislocated ? '<div class="row"><span class="k">Joint</span><span>Dislocated</span></div>' : ''}`;
+        ${rec && rec.dislocated ? '<div class="row"><span class="k">Joint</span><span>Dislocated</span></div>' : ''}
+        ${billRows}`;
+    } else {
+        const injured = bones.filter(b => b.grade !== 'intact');
+        const severe = bones.filter(b => SEVERE_GRADES.has(b.grade));
+        itemsHtml = `<div class="empty">${injured.length ? `${injured.length} bone${injured.length === 1 ? '' : 's'} injured${severe.length ? ` — ${severe.length} severe` : ''}` : 'No bone injuries this run'}<br><br>Hover or click a bone to inspect it.</div>`;
+    }
+    const timeline = (report.timeline || []);
+    const timelineHtml = timeline.length
+        ? `<div class="timeline-title">Chronological Impact Timeline</div>${timeline.map(timelineItem).join('')}`
+        : '<div class="timeline-title">Impact Timeline</div><div class="empty">No impacts recorded yet.</div>';
+    reportDetail.innerHTML = itemsHtml + timelineHtml;
 }
 
 function setReportOpen(open) {
@@ -1476,40 +1999,6 @@ function setXrayMode(on) {
 }
 
 // -------- controls ---------------------------------------------------
-function currentPreset() {
-    return {
-        angle_deg: parseFloat(sliders.pitch.value),
-        yaw_deg: parseFloat(sliders.yaw.value),
-        power_mps: parseFloat(sliders.power.value),
-        spin_rads: parseFloat(sliders.spin.value),
-    };
-}
-function updateSliderLabels(preset) {
-    sliderValues.pitch.textContent = `${preset.angle_deg.toFixed(0)}°`;
-    sliderValues.yaw.textContent = `${preset.yaw_deg >= 0 ? '+' : ''}${preset.yaw_deg.toFixed(0)}°`;
-    sliderValues.power.textContent = `${preset.power_mps.toFixed(1)} m/s`;
-    sliderValues.spin.textContent = `${preset.spin_rads.toFixed(1)} rad/s`;
-}
-function applyPresetToSliders(preset) {
-    sliders.pitch.value = preset.angle_deg;
-    sliders.yaw.value = preset.yaw_deg;
-    sliders.power.value = preset.power_mps;
-    sliders.spin.value = preset.spin_rads;
-    updateSliderLabels(preset);
-}
-
-let sliderDebounce = null;
-function onSliderInput() {
-    const preset = currentPreset();
-    updateSliderLabels(preset);
-    clearTimeout(sliderDebounce);
-    sliderDebounce = setTimeout(async () => {
-        const body = await postControl({ action: 'set_preset', ...preset });
-        if (body && body.preset) applyPresetToSliders(body.preset);
-    }, 150);
-}
-for (const el of Object.values(sliders)) el.addEventListener('input', onSliderInput);
-
 async function postControl(payload) {
     try {
         const resp = await fetch('/ragdoll/control', {
@@ -1542,55 +2031,29 @@ async function hotReloadWorld(worldId) {
         return null;
     }
     const result = await resp.json();
-    setReportOpen(false);
-    selectedBoneName = null; hoveredBoneName = null;
-    return result;
-}
-async function hotReloadCharacter(characterId) {
-    characterSelect.value = characterId;
-    const resp = await fetch('/ragdoll/character/load', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ragdoll_id: characterId }),
-    });
-    if (!resp.ok) {
-        const body = await resp.json().catch(() => ({}));
-        statusText.textContent = `Character load failed: ${body.error || resp.status}`;
-        return null;
-    }
-    const result = await resp.json();
+    if (aiming) endAim(true);
     setReportOpen(false);
     selectedBoneName = null; hoveredBoneName = null;
     return result;
 }
 worldSelect.addEventListener('change', async () => { await hotReloadWorld(worldSelect.value); });
-characterSelect.addEventListener('change', async () => { await hotReloadCharacter(characterSelect.value); });
 
-async function resetFlight({ relaunch = false } = {}) {
-    await postControl({ action: 'reset' });
+async function resetFlightSilently() {
+    if (aiming) endAim(true);
+    const body = await postControl({ action: 'reset' });
     setReportOpen(false);
     selectedBoneName = null; hoveredBoneName = null;
-    if (relaunch) {
-        const body = await postControl({ action: 'launch', ...currentPreset() });
-        if (body && body.preset) applyPresetToSliders(body.preset);
-    }
+    return body;
 }
-launchBtn.addEventListener('click', () => doLaunch());
-reportRelaunch.addEventListener('click', async () => { await resetFlight({ relaunch: true }); });
 
-async function doLaunch() {
-    const body = await postControl({ action: 'launch', ...currentPreset() });
-    if (body && body.preset) applyPresetToSliders(body.preset);
-    if (body && body.launched) setReportOpen(false);
+async function resetSlingshot() {
+    await resetFlightSilently();
 }
-resetBtn.addEventListener('click', async () => { await resetFlight(); });
-pauseBtn.addEventListener('click', async () => {
-    const target = paused ? 'resume' : 'pause';
-    await postControl({ action: target });
-});
+
+reportRelaunch.addEventListener('click', async () => { await resetSlingshot(); });
+resetSlingshotBtn.addEventListener('click', async () => { await resetSlingshot(); });
 reportBtn.addEventListener('click', () => setReportOpen(!reportOpen));
 xrayBtn.addEventListener('click', () => setXrayMode(!xrayMode));
-resetCamBtn.addEventListener('click', resetCamera);
 
 function syncSpeedButtons() {
     for (const btn of speedButtons) {
@@ -1604,27 +2067,9 @@ for (const btn of speedButtons) {
     });
 }
 
-function resetCamera() {
-    const pelvis = latestState ? pelvisNode(latestState) : null;
-    const aim = pelvis ? [pelvis.x, pelvis.y, pelvis.z] : [0, 2, 0];
-    cameraState.targetPos.set(aim[0], aim[1] - 0.05, aim[2]);
-    cameraState.targetVel.set(0, 0, 0);
-    cameraState.radius = 17.9;
-    cameraState.radiusVelocity = 0;
-    cameraState.betaVelocity = 0;
-    cameraState.alphaVelocity = 0;
-    camera.alpha = 2.52;
-    camera.beta = 1.26;
-    camera.radius = 17.9;
-    camera.target.set(aim[0], aim[1] - 0.05, aim[2]);
-}
-
 window.addEventListener('keydown', (event) => {
-    if (event.code === 'Space') {
-        event.preventDefault();
-        launchBtn.click();
-    } else if (event.code === 'KeyR') {
-        resetCamera();
+    if (event.code === 'KeyR') {
+        resetSlingshot();
     } else if (event.code === 'KeyX') {
         setXrayMode(!xrayMode);
     }
@@ -1640,10 +2085,19 @@ scene.onBeforeRenderObservable.add(() => {
     const sampled = readSampled();
     if (!sampled) return;
 
+    // Slingshot pull offset: lag the pouch/bands/ragdoll toward the raw pull
+    tickSlingshot(dt);
+    const pullX = aim.pull.x, pullY = aim.pull.y, pullZ = aim.pull.z;
+    const pulled = (pullX !== 0 || pullY !== 0 || pullZ !== 0);
+
     for (const node of (sampled.nodes || [])) {
         const mesh = limbMeshes.get(node.name);
         if (!mesh) continue;
-        mesh.position.set(node.x, node.y, node.z);
+        if (pulled) {
+            mesh.position.set(node.x + pullX, node.y + pullY, node.z + pullZ);
+        } else {
+            mesh.position.set(node.x, node.y, node.z);
+        }
         mesh.rotationQuaternion = BABYLON.Quaternion.FromArray([node.qx, node.qy, node.qz, node.qw]);
     }
 
@@ -1702,6 +2156,8 @@ async function boot() {
         return;
     }
     overlay.classList.add('hidden');
+    ensureSlingshotLazy();
+    attachSlingshotInput();
     connectStream();
     engine.runRenderLoop(() => { scene.render(); });
     // poll fallback in case SSE never fires (e.g. non-EventSource environment)

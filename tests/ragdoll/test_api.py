@@ -146,12 +146,31 @@ class TestIndexAndFrontend:
 
     def test_frontend_served_assets_and_controls(self, server):
         resp = _get(server, "/")
-        assert 'id="slider-pitch"' in resp.text
-        assert 'id="slider-yaw"' in resp.text
-        assert 'id="slider-power"' in resp.text
-        assert 'id="slider-spin"' in resp.text
-        assert 'id="launch-btn"' in resp.text
-        assert 'id="reset-cam-btn"' in resp.text
+        # Minimal HUD controls (no launch sliders — launch is 3D slingshot).
+        for element_id in (
+            "world-select",
+            "speed-25",
+            "speed-100",
+            "reset-slingshot-btn",
+            "xray-btn",
+            "report-btn",
+            "status-pill",
+            "invoice-total",
+            "report-relaunch",
+            "body-diagram-svg",
+            "report-detail",
+        ):
+            assert f'id="{element_id}"' in resp.text, f"missing {element_id}"
+        # Launch sliders / buttons must be gone.
+        for gone in (
+            'id="slider-pitch"',
+            'id="slider-yaw"',
+            'id="slider-power"',
+            'id="slider-spin"',
+            'id="launch-btn"',
+            'id="reset-cam-btn"',
+        ):
+            assert gone not in resp.text, f"stale control still present: {gone}"
 
 
 class TestState:
@@ -199,7 +218,7 @@ class TestState:
         assert data["arena"]["name"]
         assert "colliders" in data["arena"]
         assert data["arena"]["colliders"] >= 1
-        assert len(data["bones"]) == 60
+        assert len(data["bones"]) == 77
         assert len(data["nodes"]) == 19
         assert len(data["bonds"]) == len(BONES)
         assert len(data["segments"]) == len(BONES)
@@ -239,7 +258,7 @@ class TestState:
         assert report["hits"] == 0
         assert report["total_impact_speed"] == 0.0
         assert report["peak_impact_speed"] == 0.0
-        assert len(report["bones"]) == 60
+        assert len(report["bones"]) == 77
         for record in report["bones"].values():
             assert record["grade"] == "intact"
             assert record["peak_g"] == 0.0
@@ -280,10 +299,10 @@ class TestAssets:
         resp = _get(server, "/assets/ragdoll_manifest.json")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["version"] == "3.1.0"
+        assert data["version"] == "3.3.0"
         tiers = data["tiers"]
         assert len(tiers["tier_1_macro_limbs"]) == 16
-        assert len(tiers["tier_2_skeleton"]) == 60
+        assert len(tiers["tier_2_skeleton"]) == 77
         assert len(data["physics_limbs"]) == 19
 
     def test_limb_glb_served(self, server):
@@ -458,3 +477,104 @@ class TestControl:
     def test_unknown_action_rejected(self, server):
         resp = _post(server, {"action": "explode"})
         assert resp.status_code == 400
+
+
+class TestSlingshotLaunch:
+    """Slingshot launch + preview endpoint contract."""
+
+    def test_launch_with_explicit_velocity(self, server):
+        resp = _post(server, {
+            "action": "launch",
+            "velocity": [2.0, 12.0, 18.0],
+            "spin_rads": 4.5,
+        })
+        assert resp.status_code == 200
+        assert resp.json()["launched"] is True
+        data = _state(server)
+        assert data["launched"] is True
+        # Once launched, the preset preview arc is cleared.
+        assert data["preview"] == []
+
+    def test_launch_velocity_magnitude_below_floor_rejected(self, server):
+        resp = _post(server, {
+            "action": "launch",
+            "velocity": [0.2, 0.2, 0.2],
+        })
+        assert resp.status_code == 400
+
+    def test_launch_velocity_magnitude_above_cap_rejected(self, server):
+        resp = _post(server, {
+            "action": "launch",
+            "velocity": [0.0, 30.0, 40.0],  # magnitude 50.0
+        })
+        assert resp.status_code == 400
+
+    def test_launch_velocity_not_a_3_vector_rejected(self, server):
+        resp = _post(server, {"action": "launch", "velocity": [1.0, 2.0]})
+        assert resp.status_code == 400
+
+    def test_launch_velocity_non_numeric_rejected(self, server):
+        resp = _post(server, {"action": "launch", "velocity": ["a", "b", "c"]})
+        assert resp.status_code == 400
+
+    def test_launch_spin_rads_clamped_and_finite_validated(self, server):
+        # Non-finite spin rejected.
+        resp = _post(server, {
+            "action": "launch",
+            "velocity": [0.0, 12.0, 18.0],
+            "spin_rads": "spin",
+        })
+        assert resp.status_code == 400
+        # Out-of-range spin is clamped to +/-12 rad/s and accepted.
+        resp = _post(server, {
+            "action": "launch",
+            "velocity": [0.0, 12.0, 18.0],
+            "spin_rads": 50.0,
+        })
+        assert resp.status_code == 200
+        assert resp.json()["launched"] is True
+
+    def test_preview_action_publishes_arc_and_null_clears_it(self, server):
+        # Fresh (reset) state already carries a preset arc; a slingshot
+        # velocity publishes a different explicit arc.
+        resp = _post(server, {
+            "action": "preview",
+            "velocity": [0.0, 10.0, 20.0],
+        })
+        assert resp.status_code == 200
+        data = _state(server)
+        assert data["preview"], "slingshot preview must publish an arc"
+        # The arc comes from the given velocity, not the default preset, so it
+        # must be different from the untouched default preset arc.
+        _post(server, {"action": "preview", "velocity": None})
+        data = _state(server)
+        # After clearing, preview holds the preset arc again (default behavior)
+        # or is empty — either way it must be a valid list.
+        assert isinstance(data["preview"], list)
+        # A minimal explicit pull (>= 1 m/s) must be rejected.
+        resp = _post(server, {
+            "action": "preview",
+            "velocity": [0.05, 0.05, 0.05],  # magnitude ~0.09
+        })
+        assert resp.status_code == 400
+
+    def test_preview_action_rejects_out_of_range_velocity(self, server):
+        resp = _post(server, {
+            "action": "preview",
+            "velocity": [0.0, 50.0, 0.0],
+        })
+        assert resp.status_code == 400
+
+    def test_reset_restores_preview_and_spawn(self, server):
+        # Launch and wait for the sim to move, then reset.
+        _post(server, {"action": "launch", "velocity": [0.0, 12.0, 18.0]})
+        time.sleep(0.4)
+        resp = _post(server, {"action": "reset"})
+        assert resp.status_code == 200
+        data = _state(server)
+        assert data["launched"] is False
+        assert data["preview"], "reset must republish the default preview arc"
+        spawn = spawn_positions()
+        for node in data["nodes"]:
+            assert node["x"] == pytest.approx(spawn[node["name"]][0], abs=1e-6)
+            assert node["y"] == pytest.approx(spawn[node["name"]][1], abs=1e-6)

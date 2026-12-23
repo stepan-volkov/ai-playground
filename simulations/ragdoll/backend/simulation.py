@@ -133,8 +133,8 @@ class RagdollSim:
         self.preview = self._compute_preview()
         return dict(self.preset)
 
-    def launch(self):
-        launched = self.physics.launch()
+    def launch(self, velocity=None, spin_rads=None):
+        launched = self.physics.launch(velocity=velocity, spin_rads=spin_rads)
         if not launched:
             return {"launched": False, "preset": dict(self.preset)}
         self.preview = []
@@ -147,6 +147,13 @@ class RagdollSim:
         self.physics.reset()
         self._accumulator = 0.0
         self.preview = self._compute_preview()
+
+    def set_slingshot_preview(self, velocity):
+        """Client-side preview hook: keep the last published preview explicit."""
+        if velocity is None:
+            self.preview = []
+            return
+        self.preview = self.physics.preview_arc(velocity=velocity) if not self.physics.launched else []
 
     def reload_world(self, world_id):
         """Swap to a different arena; fresh physics, fresh state."""

@@ -15,7 +15,7 @@
             overflow: hidden;
         }
         #app { position: fixed; inset: 0; }
-        canvas#webgl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+        canvas#webgl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 
         .panel {
             position: absolute;
@@ -41,26 +41,13 @@
         .pill.paused { background: rgba(248, 113, 113, 0.18); color: #FDA4AF; border: 1px solid rgba(248, 113, 113, 0.45); }
 
         /* ---- Launcher controls ---- */
-        #controls { top: 76px; left: 16px; width: 300px; pointer-events: auto; max-height: calc(100vh - 96px); overflow-y: auto; }
+        #controls { top: 76px; left: 16px; width: 288px; pointer-events: auto; max-height: calc(100vh - 96px); overflow-y: auto; }
         #controls h3, #telemetry h3, #report-card h3 {
             font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase;
             color: #FCD34D; margin-bottom: 10px;
         }
         .control-group { margin-bottom: 11px; }
-        .control-head { display: flex; justify-content: space-between; font-size: 12px; color: #d4dae6; margin-bottom: 4px; }
-        .control-head .val { color: #FCD34D; font-variant-numeric: tabular-nums; font-weight: 600; }
-        input[type="range"] {
-            width: 100%; height: 6px; -webkit-appearance: none; appearance: none;
-            background: rgba(255, 255, 255, 0.22); border-radius: 3px; outline: none;
-        }
-        input[type="range"]::-webkit-slider-thumb {
-            -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%;
-            background: #4CAF50; cursor: pointer; border: none;
-        }
-        input[type="range"]::-moz-range-thumb {
-            width: 16px; height: 16px; border-radius: 50%; background: #4CAF50; cursor: pointer; border: none;
-        }
-        select, .select-row {
+        select {
             width: 100%; font: inherit; font-size: 12px; color: #e6e9f0;
             background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.22);
             border-radius: 8px; padding: 6px 8px; outline: none; cursor: pointer;
@@ -83,12 +70,16 @@
         }
         button.toggle { background: rgba(103, 232, 249, 0.15); color: #67E8F9; border: 1px solid rgba(103, 232, 249, 0.45); }
         button.toggle.active { background: rgba(103, 232, 249, 0.28); box-shadow: 0 0 12px rgba(103, 232, 249, 0.35); }
-        .seg { display: flex; gap: 6px; margin-bottom: 6px; }
+        .seg { display: flex; gap: 6px; margin-bottom: 8px; }
         .seg button { flex: 1; padding: 7px 0; font-size: 11px; border-radius: 8px; background: rgba(255,255,255,0.08); color: #e6e9f0; border: 1px solid rgba(255,255,255,0.22); font-weight: 600; }
         .seg button.active { background: #FCD34D; color: #0e1320; border-color: #FCD34D; }
-        .seg button.ghost { text-align: center; }
-        .toggle-row { display: flex; gap: 6px; margin-bottom: 8px; }
-        .toggle-row button { font-size: 11px; padding: 7px 0; border-radius: 8px; font-weight: 600; }
+
+        .sling-hint {
+            font-size: 12px; color: #d4dae6; line-height: 1.55;
+            border: 1px dashed rgba(252, 211, 77, 0.35); border-radius: 8px;
+            padding: 8px 10px; background: rgba(252, 211, 77, 0.06); margin-bottom: 10px;
+        }
+        .kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 7px; font-size: 11px; font-weight: 600; background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.25); border-radius: 5px; color: #e6e9f0; }
 
         /* ---- Telemetry ---- */
         #telemetry { bottom: 16px; left: 16px; width: 300px; pointer-events: auto; }
@@ -106,11 +97,10 @@
             font-variant-numeric: tabular-nums; z-index: 2;
         }
         .hint { color: #8d98ad; font-size: 11px; max-width: 300px; text-align: right; line-height: 1.5; }
-        .kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 7px; font-size: 11px; font-weight: 600; background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.25); border-radius: 5px; color: #e6e9f0; }
 
         /* ---- Damage report card ---- */
         #report-card {
-            top: 76px; right: 16px; width: 352px;
+            top: 76px; right: 16px; width: 380px;
             max-height: calc(100vh - 96px);
             display: flex; flex-direction: column;
             pointer-events: auto;
@@ -124,9 +114,24 @@
             background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); color: #d4dae6;
         }
         .chip b { color: #FCD34D; }
+
+        /* Hospital invoice summary */
+        #report-invoice {
+            background: rgba(74, 222, 128, 0.07);
+            border: 1px solid rgba(74, 222, 128, 0.35);
+            border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
+        }
+        #report-invoice .invoice-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+        #report-invoice .invoice-head .label { font-size: 10px; letter-spacing: 1.4px; color: #86EFAC; text-transform: uppercase; font-weight: 700; }
+        #report-invoice .invoice-head .total { font-size: 20px; font-weight: 800; color: #86EFAC; font-variant-numeric: tabular-nums; }
+        #report-invoice .invoice-meta { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 8px; }
+        #report-invoice .invoice-meta .chip { font-size: 9px; }
+        #report-invoice .invoice-note { font-size: 9.5px; color: #8d98ad; line-height: 1.45; margin-bottom: 6px; }
+        #report-invoice button { width: 100%; font-size: 11px; padding: 8px 10px; background: #4CAF50; color: #0b1610; }
+
         #report-scroll { overflow-y: auto; flex: 1; min-height: 0; padding-right: 4px; }
         #report-body { display: flex; gap: 10px; align-items: flex-start; }
-        #body-diagram { flex: 0 0 148px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; }
+        #body-diagram { flex: 0 0 140px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; }
         #body-diagram svg { display: block; width: 100%; height: auto; }
         .bone-dot { stroke: #0e1320; stroke-width: 1.2; cursor: pointer; transition: opacity 0.15s; }
         .bone-dot:hover, .bone-dot.selected { stroke: #fff; stroke-width: 2.2; }
@@ -136,7 +141,11 @@
         #report-detail .row { display: flex; justify-content: space-between; gap: 6px; border-bottom: 1px dashed rgba(255,255,255,0.12); padding: 2px 0; }
         #report-detail .row .k { color: #8d98ad; }
         #report-detail .grade-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; margin-bottom: 4px; }
-        #report-relaunch { margin-top: 10px; width: 100%; background: #4CAF50; color: #0b1610; border-radius: 9px; padding: 10px 14px; }
+        #report-detail .cost { font-weight: 700; color: #86EFAC; }
+        #report-detail .timeline-entry { font-size: 10px; border-left: 2px solid rgba(252,211,77,0.4); padding: 3px 8px; margin: 4px 0; line-height: 1.5; color: #b6c1d4; }
+        #report-detail .timeline-entry .t { color: #FCD34D; font-weight: 700; }
+        #report-detail .timeline-entry .bone { color: #e6e9f0; }
+        .timeline-title { font-size: 10px; letter-spacing: 1px; color: #8d98ad; text-transform: uppercase; margin: 8px 0 4px; }
 
         /* ---- Loading overlay ---- */
         #loading-overlay {
@@ -156,7 +165,7 @@
 
         @media (max-width: 1100px) {
             #report-card { width: 300px; right: 8px; }
-            #controls { width: 264px; }
+            #controls { width: 252px; }
         }
     </style>
 </head>
@@ -167,8 +176,8 @@
         <div id="hud-top" class="panel">
             <div class="hud-title">Ragdoll · Launch &amp; Fall</div>
             <div class="hud-status">
-                <span id="status-pill" class="pill pre">Pre-launch</span>
-                <span id="status-text">3D physics · live</span>
+                <span id="status-pill" class="pill pre">Aim</span>
+                <span id="status-text">Drag the ragdoll in the slingshot</span>
             </div>
         </div>
 
@@ -182,44 +191,18 @@
                     <option value="pendulum_gauntlet">Pendulum &amp; Sweeper Gauntlet</option>
                 </select>
             </div>
-            <div class="control-group">
-                <div class="select-label">Character</div>
-                <select id="character-select" aria-label="Character">
-                    <option value="basic">Basic (capsule)</option>
-                </select>
-            </div>
-            <div class="control-group">
-                <div class="control-head"><label for="slider-pitch">Pitch</label><span id="val-pitch" class="val">45°</span></div>
-                <input type="range" id="slider-pitch" min="10" max="85" step="1" value="45" aria-label="Pitch angle in degrees">
-            </div>
-            <div class="control-group">
-                <div class="control-head"><label for="slider-yaw">Yaw</label><span id="val-yaw" class="val">0°</span></div>
-                <input type="range" id="slider-yaw" min="-75" max="75" step="1" value="0" aria-label="Yaw angle in degrees">
-            </div>
-            <div class="control-group">
-                <div class="control-head"><label for="slider-power">Power</label><span id="val-power" class="val">18 m/s</span></div>
-                <input type="range" id="slider-power" min="5" max="40" step="0.5" value="18" aria-label="Launch power in meters per second">
-            </div>
-            <div class="control-group">
-                <div class="control-head"><label for="slider-spin">Spin</label><span id="val-spin" class="val">0 rad/s</span></div>
-                <input type="range" id="slider-spin" min="-8" max="8" step="0.5" value="0" aria-label="Spin in radians per second">
-            </div>
-            <div class="buttons">
-                <button id="launch-btn" type="button">Launch</button>
-                <button id="reset-btn" class="ghost" type="button">Reset</button>
+            <div class="sling-hint">
+                Drag the ragdoll back in the <b>slingshot</b> — release to launch. The dotted arc shows the predicted path.
             </div>
             <div class="seg" role="group" aria-label="Simulation speed">
-                <button id="speed-25" class="ghost" type="button" data-speed="0.25" aria-label="Slow motion">0.25x</button>
-                <button id="speed-50" class="ghost" type="button" data-speed="0.5" aria-label="Half speed">0.5x</button>
+                <button id="speed-25" type="button" data-speed="0.25" aria-label="Slow motion">0.25x</button>
                 <button id="speed-100" class="active" type="button" data-speed="1.0" aria-label="Full speed">1.0x</button>
-                <button id="speed-200" class="ghost" type="button" data-speed="2.0" aria-label="Double speed">2.0x</button>
             </div>
             <div class="buttons">
-                <button id="pause-btn" class="ghost" type="button">Pause</button>
-                <button id="report-btn" class="toggle" type="button" aria-pressed="false">Report Card</button>
+                <button id="reset-slingshot-btn" type="button">Reload Slingshot&nbsp;<span class="kbd">R</span></button>
                 <button id="xray-btn" class="toggle" type="button" aria-pressed="false">X-Ray</button>
+                <button id="report-btn" class="toggle" type="button" aria-pressed="false">Report</button>
             </div>
-            <button id="reset-cam-btn" class="ghost" type="button" style="width:100%; text-align:center; font-size:12px;"><span class="kbd">R</span>&nbsp;Reset Camera</button>
         </div>
 
         <div id="telemetry" class="panel">
@@ -236,6 +219,15 @@
 
         <div id="report-card" class="panel hidden">
             <h3>Post-Launch Damage Report</h3>
+            <div id="report-invoice">
+                <div class="invoice-head">
+                    <span class="label">Hospital Invoice</span>
+                    <span class="total" id="invoice-total">$0</span>
+                </div>
+                <div class="invoice-meta" id="invoice-meta"></div>
+                <div class="invoice-note" id="invoice-note"></div>
+                <button id="report-relaunch" type="button">Reload Slingshot</button>
+            </div>
             <div id="report-summary"></div>
             <div id="report-scroll">
                 <div id="report-body">
@@ -245,11 +237,10 @@
                     <div id="report-detail"><div class="empty">Hover or click a bone…</div></div>
                 </div>
             </div>
-            <button id="report-relaunch" type="button">Relaunch</button>
         </div>
 
         <div id="status-bar">
-            <div class="hint">Drag to orbit · Scroll to zoom · Right-drag to pan<br><span class="kbd">Space</span> Launch · <span class="kbd">R</span> Reset camera · <span class="kbd">X</span> X-Ray</div>
+            <div class="hint">Drag to orbit · Scroll to zoom · <span class="kbd">X</span> X-Ray · <span class="kbd">R</span> Reload slingshot</div>
             <div id="fps">— FPS</div>
         </div>
 
@@ -261,6 +252,7 @@
     </div>
     <script src="/ragdoll/frontend/src/vendor/babylon.js"></script>
     <script src="/ragdoll/frontend/src/vendor/babylonjs.loaders.min.js"></script>
+    <script src="/ragdoll/frontend/src/slingshot-math.js"></script>
     <script src="/ragdoll/frontend/src/camera-math.js"></script>
     <script src="/ragdoll/frontend/src/index.js"></script>
 </body>

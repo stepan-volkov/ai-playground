@@ -6,6 +6,7 @@ Pillow
 # Testing
 pytest
 pytest-cov
+playwright
 
 # Development
 black

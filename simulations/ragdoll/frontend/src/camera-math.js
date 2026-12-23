@@ -46,12 +46,22 @@
         return [pos[0] + (v[0] || 0) * lead, pos[1] + (v[1] || 0) * lead, pos[2] + (v[2] || 0) * lead];
     }
 
-    // Follow-distance scaling: longer shots at higher speed and altitude.
+    // Follow-distance scaling (flight chase): tight close-up at racing speed,
+    // never wider than 5.5 m so the body stays legible up close.
     function followDistance(speed, height) {
         const s = Math.max(0, speed || 0);
         const h = Math.max(0, height || 0);
-        return clamp(11 + s * 0.55 + h * 0.16, 8, 52);
+        return clamp(3.6 + s * 0.06 + h * 0.05, 3.5, 5.5);
     }
+
+    // Pre-launch aim framing: slightly offset rear three-quarter view.
+    // position = center + (r*cos(elev)*cos(alpha), r*sin(elev), r*cos(elev)*sin(alpha))
+    const PRE_LAUNCH_RADIUS = 6.8;
+    const PRE_LAUNCH_ELEVATION_DEG = 22;
+    const PRE_LAUNCH_ALPHA_DEG = -40;
+
+    // Landing inspection framing (post-settle): elevated, unobstructed.
+    const LANDING_MAX_RADIUS = 10.5;
 
     // Ray-AABB (slab) intersection. Returns the distance t to the entry point,
     // or null when the ray misses.
@@ -166,6 +176,10 @@
         rayIntersectAABB,
         blockingObstacle,
         findClearVantage,
+        PRE_LAUNCH_RADIUS,
+        PRE_LAUNCH_ELEVATION_DEG,
+        PRE_LAUNCH_ALPHA_DEG,
+        LANDING_MAX_RADIUS,
         LANDING_ELEVATION_DEG: 42,
         LANDING_SPEED_THRESHOLD: 0.5,
     };

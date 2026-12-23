@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Run a pytest suite and print a clear summary report.
+"""Run the test suite with live progress and a coverage report.
 
 Usage:
     python3 scripts/run_tests.py <all|ragdoll|solar-system> [pytest args...]
 
-Prints, at the end, a summary with total tests, passed/failed/skipped
-counts, per-suite and slowest-test timing breakdown, and wall-clock
-runtime. Never exits 0 when pytest reports failures.
+Streams pytest's verbose output live to the terminal, then runs
+`coverage report -m` so the run ends with a per-file statement/line
+coverage table (missing lines shown). Exits non-zero on any failure.
 """
 import argparse
-import re
+import os
 import subprocess
 import sys
-import time
+import tempfile
 
 
 def _suite_args(target):
@@ -25,6 +25,30 @@ def _suite_args(target):
     raise ValueError(f"Unknown test target: {target!r}")
 
 
+def _coverage_source(target):
+    # Coverage is scoped to what the suite can actually exercise: the
+    # per-simulation suites cover that simulation's packages (the shared
+    # server routes are only partially exercised in-process — the rest runs
+    # in the subprocess server booted by the HTTP integration tests).
+    if target == "all":
+        return ["simulations", "server", "scripts"]
+    if target == "ragdoll":
+        return ["simulations.ragdoll", "server.routes.ragdoll"]
+    if target == "solar-system":
+        # The routes module is only exercised in the subprocess server, never
+        # in-process, so it stays out of the coverage source.
+        return ["simulations.solar_system"]
+    raise ValueError(f"Unknown test target: {target!r}")
+
+
+def _has_coverage():
+    try:
+        import coverage  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=["all", "ragdoll", "solar-system"])
@@ -34,69 +58,27 @@ def main():
     extra = [a for a in args.pytest_args if a != "--"]
     pytest_args = _suite_args(args.target) + extra
 
-    start = time.time()
-    proc = subprocess.run(
-        [sys.executable, "-m", "pytest", *pytest_args, "--durations=10", "-q"],
-        capture_output=True,
-        text=True,
-        env={"SOLAR_LIGHT_TEST": "1", **dict(__import__("os").environ)},
-    )
-    wall = time.time() - start
-    output = proc.stdout + proc.stderr
-    print(output)
+    env = {"SOLAR_LIGHT_TEST": "1", **dict(os.environ)}
 
-    # Parse counts from the pytest summary line.
-    total_passed = 0
-    total_failed = 0
-    total_skipped = 0
-    total_error = 0
-    summary_line = re.findall(
-        r"(\d+)\s+passed|(\d+)\s+failed|(\d+)\s+skipped|(\d+)\s+error", output
-    )
-    for passed, failed, skipped, error in summary_line:
-        total_passed += int(passed or 0)
-        total_failed += int(failed or 0)
-        total_skipped += int(skipped or 0)
-        total_error += int(error or 0)
-    # The regex above double-counts; take the outermost summary instead.
-    m = re.search(
-        r"=\s*(\d+)\s+passed(?:\s*,\s*(\d+)\s+failed)?(?:\s*,\s*(\d+)\s+skipped)?\s*(?:\((\d+)\s+error(?:s)?\))?\s*(?:in\s+[\d.]+s)?\s*=",
-        output,
-    )
-    if m:
-        total_passed = int(m.group(1))
-        total_failed = int(m.group(2) or 0)
-        total_skipped = int(m.group(3) or 0)
-        total_error = int(m.group(4) or 0)
-
-    total = total_passed + total_failed + total_skipped + total_error
-
-    # Slowest tests from --durations output.
-    slowest = []
-    dur_block = re.findall(r"^\s*(\d+(?:\.\d+)?)s\s+(tests/\S+?)\s*$", output, re.MULTILINE)
-    for seconds, name in dur_block[:10]:
-        slowest.append((float(seconds), name))
-    slowest.sort(reverse=True)
-
-    print()
-    print("=" * 64)
-    print("TEST SUMMARY")
-    print("=" * 64)
-    print(f"  suite:        {args.target}")
-    print(f"  total tests:  {total}")
-    print(f"  passed:       {total_passed}")
-    print(f"  failed:       {total_failed}")
-    print(f"  skipped:      {total_skipped}")
-    if total_error:
-        print(f"  errors:       {total_error}")
-    print(f"  wall-clock:   {wall:.1f}s")
-    if slowest:
-        print("  slowest tests:")
-        for seconds, name in slowest[:5]:
-            print(f"    {seconds:7.2f}s  {name}")
-    print("=" * 64)
-
-    return proc.returncode
+    # Coverage runs the suite so the final report covers production code;
+    # live progress still streams to the terminal because we don't capture.
+    with tempfile.NamedTemporaryFile(suffix=".coverage", prefix=".coverage.", delete=False) as tmp:
+        cov_data = tmp.name
+    try:
+        if _has_coverage():
+            cmd = [sys.executable, "-m", "coverage", "run", "--source=" + ",".join(_coverage_source(args.target)), f"--data-file={cov_data}", "-m", "pytest", *pytest_args, "-v"]
+        else:
+            cmd = [sys.executable, "-m", "pytest", *pytest_args, "-v"]
+        proc = subprocess.run(cmd, env=env)
+        if _has_coverage():
+            subprocess.run([sys.executable, "-m", "coverage", "report", "-m", f"--data-file={cov_data}"], env=env)
+            # Coverage is advisory; pytest's exit code governs pass/fail.
+        return proc.returncode
+    finally:
+        try:
+            os.unlink(cov_data)
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

@@ -97,7 +97,7 @@ DAMAGE_COLORS = {
 
 # Capsule collision radii (meters).
 NODE_RADII = {
-    "head": 0.17,
+    "head": 0.11,
     "neck": 0.09,
     "upper_chest": 0.21,
     "mid_torso": 0.22,
@@ -118,58 +118,60 @@ NODE_RADII = {
     "foot_r": 0.075,
 }
 
-# Approximate segment masses (kg). Total ~112 kg.
+# Approximate segment masses (kg). Total ~79 kg adult male.
 NODE_MASSES = {
-    "head": 5.5,
-    "neck": 1.5,
-    "upper_chest": 14.0,
-    "mid_torso": 18.0,
-    "pelvis": 24.0,
-    "shoulder_l": 2.2,
-    "shoulder_r": 2.2,
-    "upper_arm_l": 3.0,
-    "upper_arm_r": 3.0,
-    "forearm_l": 2.6,
-    "forearm_r": 2.6,
+    "head": 5.0,
+    "neck": 1.6,
+    "upper_chest": 11.0,
+    "mid_torso": 10.0,
+    "pelvis": 12.0,
+    "shoulder_l": 1.5,
+    "shoulder_r": 1.5,
+    "upper_arm_l": 2.8,
+    "upper_arm_r": 2.8,
+    "forearm_l": 2.2,
+    "forearm_r": 2.2,
     "hand_l": 1.2,
     "hand_r": 1.2,
-    "thigh_l": 7.5,
-    "thigh_r": 7.5,
-    "shin_l": 5.5,
-    "shin_r": 5.5,
-    "foot_l": 2.0,
-    "foot_r": 2.0,
+    "thigh_l": 6.4,
+    "thigh_r": 6.4,
+    "shin_l": 4.4,
+    "shin_r": 4.4,
+    "foot_l": 1.4,
+    "foot_r": 1.4,
 }
 
 # Bone segments: (parent_node, child_node, length_in_meters).
 BONES = [
-    ("head", "neck", 0.12),
-    ("neck", "upper_chest", 0.12),
-    ("upper_chest", "mid_torso", 0.22),
-    ("mid_torso", "pelvis", 0.22),
-    ("upper_chest", "shoulder_l", 0.22),
-    ("upper_chest", "shoulder_r", 0.22),
-    ("shoulder_l", "upper_arm_l", 0.20),
-    ("shoulder_r", "upper_arm_r", 0.20),
-    ("upper_arm_l", "forearm_l", 0.24),
-    ("upper_arm_r", "forearm_r", 0.24),
-    ("forearm_l", "hand_l", 0.20),
-    ("forearm_r", "hand_r", 0.20),
-    ("pelvis", "thigh_l", 0.34),
-    ("pelvis", "thigh_r", 0.34),
-    ("thigh_l", "shin_l", 0.36),
-    ("thigh_r", "shin_r", 0.36),
-    ("shin_l", "foot_l", 0.20),
-    ("shin_r", "foot_r", 0.20),
+    ("head", "neck", 0.10),
+    ("neck", "upper_chest", 0.17),
+    ("upper_chest", "mid_torso", 0.20),
+    ("mid_torso", "pelvis", 0.21),
+    ("upper_chest", "shoulder_l", 0.24),
+    ("upper_chest", "shoulder_r", 0.24),
+    ("shoulder_l", "upper_arm_l", 0.26),
+    ("shoulder_r", "upper_arm_r", 0.26),
+    ("upper_arm_l", "forearm_l", 0.27),
+    ("upper_arm_r", "forearm_r", 0.27),
+    ("forearm_l", "hand_l", 0.24),
+    ("forearm_r", "hand_r", 0.24),
+    ("pelvis", "thigh_l", 0.39),
+    ("pelvis", "thigh_r", 0.39),
+    ("thigh_l", "shin_l", 0.38),
+    ("thigh_r", "shin_r", 0.38),
+    ("shin_l", "foot_l", 0.15),
+    ("shin_r", "foot_r", 0.15),
 ]
 
-# Shoulder/arm spread (meters) — same lateral offsets as V2.
-SHOULDER_DX = 0.19
-SHOULDER_DY = math.sqrt(0.22**2 - SHOULDER_DX**2)
-UPPER_ARM_DX = 0.05
-FOREARM_DX = 0.04
-HAND_DX = 0.02
-FOOT_Y = SPAWN_Y + 0.10
+# Shoulder/arm spread (meters).
+SHOULDER_DX = 0.21
+SHOULDER_DY = math.sqrt(0.24**2 - SHOULDER_DX**2)
+UPPER_ARM_DX = 0.08
+FOREARM_DX = 0.06
+HAND_DX = 0.04
+# Foot center height: so the sole rests exactly on the launcher platform
+# (platform top at 1.40 m + foot radius 0.075 m).
+FOOT_Y = SPAWN_Y + NODE_RADII["foot_l"]
 SIDE_DX = 0.15
 
 DAMAGE_ZONES = {
@@ -200,25 +202,25 @@ def spawn_positions():
 
     foot_l = (x0 - SIDE_DX, FOOT_Y, z0)
     foot_r = (x0 + SIDE_DX, FOOT_Y, z0)
-    shin_y = FOOT_Y + 0.20
+    shin_y = FOOT_Y + 0.15
     shin_l = (x0 - SIDE_DX, shin_y, z0)
     shin_r = (x0 + SIDE_DX, shin_y, z0)
-    thigh_y = shin_y + 0.36
+    thigh_y = shin_y + 0.38
     thigh_l = (x0 - SIDE_DX, thigh_y, z0)
     thigh_r = (x0 + SIDE_DX, thigh_y, z0)
 
     thigh_dx = SIDE_DX
-    thigh_dy = math.sqrt(0.34**2 - thigh_dx**2)
+    thigh_dy = math.sqrt(0.39**2 - thigh_dx**2)
     pelvis_y = thigh_y + thigh_dy
     pelvis = (x0, pelvis_y, z0)
 
-    mid_torso_y = pelvis_y + 0.22
+    mid_torso_y = pelvis_y + 0.21
     mid_torso = (x0, mid_torso_y, z0)
-    upper_chest_y = mid_torso_y + 0.22
+    upper_chest_y = mid_torso_y + 0.20
     upper_chest = (x0, upper_chest_y, z0)
-    neck_y = upper_chest_y + 0.12
+    neck_y = upper_chest_y + 0.17
     neck = (x0, neck_y, z0)
-    head_y = neck_y + 0.12
+    head_y = neck_y + 0.10
     head = (x0, head_y, z0)
 
     shoulder_dy = SHOULDER_DY
@@ -227,19 +229,19 @@ def spawn_positions():
 
     upper_arm_x_l = shoulder_l[0] - UPPER_ARM_DX
     upper_arm_x_r = shoulder_r[0] + UPPER_ARM_DX
-    upper_arm_dy = math.sqrt(0.20**2 - UPPER_ARM_DX**2)
+    upper_arm_dy = math.sqrt(0.26**2 - UPPER_ARM_DX**2)
     upper_arm_l = (upper_arm_x_l, shoulder_l[1] - upper_arm_dy, z0)
     upper_arm_r = (upper_arm_x_r, shoulder_r[1] - upper_arm_dy, z0)
 
     forearm_x_l = upper_arm_x_l - FOREARM_DX
     forearm_x_r = upper_arm_x_r + FOREARM_DX
-    forearm_dy = math.sqrt(0.24**2 - FOREARM_DX**2)
+    forearm_dy = math.sqrt(0.27**2 - FOREARM_DX**2)
     forearm_l = (forearm_x_l, upper_arm_l[1] - forearm_dy, z0)
     forearm_r = (forearm_x_r, upper_arm_r[1] - forearm_dy, z0)
 
     hand_x_l = forearm_x_l - HAND_DX
     hand_x_r = forearm_x_r + HAND_DX
-    hand_dy = math.sqrt(0.20**2 - HAND_DX**2)
+    hand_dy = math.sqrt(0.24**2 - HAND_DX**2)
     hand_l = (hand_x_l, forearm_l[1] - hand_dy, z0)
     hand_r = (hand_x_r, forearm_r[1] - hand_dy, z0)
 

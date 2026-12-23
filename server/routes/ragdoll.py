@@ -208,6 +208,35 @@ def control():
 
     if action == 'launch':
         with state_lock:
+            velocity = data.get('velocity')
+            if velocity is not None:
+                # Slingshot-style launch: explicit 3D velocity + spin impulse.
+                if not isinstance(velocity, (list, tuple)) or len(velocity) != 3:
+                    return jsonify({'error': 'velocity must be [x, y, z]'}), 400
+                try:
+                    vx, vy, vz = float(velocity[0]), float(velocity[1]), float(velocity[2])
+                except (TypeError, ValueError):
+                    return jsonify({'error': 'velocity components must be numbers'}), 400
+                import math
+                if not all(math.isfinite(c) for c in (vx, vy, vz)):
+                    return jsonify({'error': 'velocity must be finite'}), 400
+                mag = (vx * vx + vy * vy + vz * vz) ** 0.5
+                if mag < 1.0 or mag > 45.0:
+                    return jsonify({'error': 'velocity magnitude must be between 1 and 45 m/s'}), 400
+                spin_rads = data.get('spin_rads')
+                if spin_rads is not None:
+                    try:
+                        spin_rads = float(spin_rads)
+                    except (TypeError, ValueError):
+                        return jsonify({'error': 'spin_rads must be a number'}), 400
+                    if not math.isfinite(spin_rads):
+                        return jsonify({'error': 'spin_rads must be finite'}), 400
+                    spin_rads = max(-12.0, min(12.0, spin_rads))
+                result = ragdoll_sim.launch(velocity=[vx, vy, vz], spin_rads=spin_rads)
+                if not result.get('launched'):
+                    return jsonify({'launched': False, 'error': 'launch rejected'}), 400
+                _publish_snapshot()
+                return jsonify(result)
             if any(k in data for k in ('angle_deg', 'yaw_deg', 'power_mps', 'spin_rads')):
                 try:
                     merged = {**ragdoll_sim.preset, **data}
@@ -240,6 +269,31 @@ def control():
         with state_lock:
             ragdoll_state['speed'] = speed
         return jsonify({'speed': speed})
+
+    if action == 'preview':
+        velocity = data.get('velocity')
+        spin_rads = data.get('spin_rads')
+        if velocity is None:
+            with state_lock:
+                ragdoll_sim.set_slingshot_preview(None)
+            _publish_snapshot()
+            return jsonify({'ok': True})
+        if not isinstance(velocity, (list, tuple)) or len(velocity) != 3:
+            return jsonify({'error': 'velocity must be [x, y, z]'}), 400
+        try:
+            vx, vy, vz = float(velocity[0]), float(velocity[1]), float(velocity[2])
+        except (TypeError, ValueError):
+            return jsonify({'error': 'velocity components must be numbers'}), 400
+        import math
+        if not all(math.isfinite(c) for c in (vx, vy, vz)):
+            return jsonify({'error': 'velocity must be finite'}), 400
+        mag = (vx * vx + vy * vy + vz * vz) ** 0.5
+        if mag < 1.0 or mag > 45.0:
+            return jsonify({'error': 'velocity magnitude must be between 1 and 45 m/s'}), 400
+        with state_lock:
+            ragdoll_sim.set_slingshot_preview([vx, vy, vz])
+        _publish_snapshot()
+        return jsonify({'ok': True})
 
     if action == 'reset':
         with state_lock:

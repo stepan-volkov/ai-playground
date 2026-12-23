@@ -49,25 +49,25 @@ _TARGET_ELEMENT_ARRAY_BUFFER = 34963
 
 # Limb spec: (radius, visual length, mass, parent, color)
 LIMB_SPEC = {
-    "head": (0.17, 0.34, 5.5, "neck", (0.909, 0.706, 0.722)),
-    "neck": (0.09, 0.20, 1.5, "upper_chest", (0.909, 0.706, 0.722)),
-    "upper_chest": (0.21, 0.36, 14.0, "mid_torso", (0.298, 0.686, 0.314)),
-    "mid_torso": (0.22, 0.30, 18.0, "pelvis", (0.298, 0.686, 0.314)),
-    "pelvis": (0.20, 0.32, 24.0, "mid_torso", (0.173, 0.490, 0.263)),
-    "shoulder_l": (0.10, 0.22, 2.2, "upper_chest", (0.306, 0.659, 0.847)),
-    "shoulder_r": (0.10, 0.22, 2.2, "upper_chest", (0.306, 0.659, 0.847)),
-    "upper_arm_l": (0.095, 0.32, 3.0, "shoulder_l", (0.306, 0.659, 0.847)),
-    "upper_arm_r": (0.095, 0.32, 3.0, "shoulder_r", (0.306, 0.659, 0.847)),
-    "forearm_l": (0.085, 0.30, 2.6, "upper_arm_l", (0.306, 0.659, 0.847)),
-    "forearm_r": (0.085, 0.30, 2.6, "upper_arm_r", (0.306, 0.659, 0.847)),
-    "hand_l": (0.065, 0.20, 1.2, "forearm_l", (0.909, 0.706, 0.722)),
-    "hand_r": (0.065, 0.20, 1.2, "forearm_r", (0.909, 0.706, 0.722)),
-    "thigh_l": (0.13, 0.44, 7.5, "pelvis", (0.957, 0.635, 0.384)),
-    "thigh_r": (0.13, 0.44, 7.5, "pelvis", (0.957, 0.635, 0.384)),
-    "shin_l": (0.10, 0.44, 5.5, "thigh_l", (0.957, 0.635, 0.384)),
-    "shin_r": (0.10, 0.44, 5.5, "thigh_r", (0.957, 0.635, 0.384)),
-    "foot_l": (0.075, 0.24, 2.0, "shin_l", (0.545, 0.369, 0.224)),
-    "foot_r": (0.075, 0.24, 2.0, "shin_r", (0.545, 0.369, 0.224)),
+    "head": (0.11, 0.10, 5.0, "neck", (0.909, 0.706, 0.722)),
+    "neck": (0.09, 0.10, 1.6, "upper_chest", (0.909, 0.706, 0.722)),
+    "upper_chest": (0.21, 0.17, 11.0, "mid_torso", (0.298, 0.686, 0.314)),
+    "mid_torso": (0.22, 0.20, 10.0, "pelvis", (0.298, 0.686, 0.314)),
+    "pelvis": (0.20, 0.21, 12.0, "mid_torso", (0.173, 0.490, 0.263)),
+    "shoulder_l": (0.10, 0.24, 1.5, "upper_chest", (0.306, 0.659, 0.847)),
+    "shoulder_r": (0.10, 0.24, 1.5, "upper_chest", (0.306, 0.659, 0.847)),
+    "upper_arm_l": (0.095, 0.26, 2.8, "shoulder_l", (0.306, 0.659, 0.847)),
+    "upper_arm_r": (0.095, 0.26, 2.8, "shoulder_r", (0.306, 0.659, 0.847)),
+    "forearm_l": (0.085, 0.27, 2.2, "upper_arm_l", (0.306, 0.659, 0.847)),
+    "forearm_r": (0.085, 0.27, 2.2, "upper_arm_r", (0.306, 0.659, 0.847)),
+    "hand_l": (0.065, 0.24, 1.2, "forearm_l", (0.909, 0.706, 0.722)),
+    "hand_r": (0.065, 0.24, 1.2, "forearm_r", (0.909, 0.706, 0.722)),
+    "thigh_l": (0.13, 0.39, 6.4, "pelvis", (0.957, 0.635, 0.384)),
+    "thigh_r": (0.13, 0.39, 6.4, "pelvis", (0.957, 0.635, 0.384)),
+    "shin_l": (0.10, 0.38, 4.4, "thigh_l", (0.957, 0.635, 0.384)),
+    "shin_r": (0.10, 0.38, 4.4, "thigh_r", (0.957, 0.635, 0.384)),
+    "foot_l": (0.075, 0.15, 1.4, "shin_l", (0.545, 0.369, 0.224)),
+    "foot_r": (0.075, 0.15, 1.4, "shin_r", (0.545, 0.369, 0.224)),
 }
 LIMB_ORDER = list(LIMB_SPEC)
 
@@ -1408,7 +1408,7 @@ def build_ragdoll_manifest(character_id="basic", assets_dir=None, world_id=None)
         })
 
     return {
-        "version": "3.1.0",
+        "version": "3.3.0",
         "character_id": character_id,
         "world_id": get_world(world_id)["world_id"] if world_id is not None else None,
         "coordinate_system": "right-handed Y-up, 1 unit = 1 meter",
@@ -1455,7 +1455,7 @@ def build_world_manifests(assets_dir, world_ids=None):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)
     index = {
-        "version": "3.1.0",
+        "version": "3.3.0",
         "worlds": [
             {
                 "world_id": wid,
@@ -1479,7 +1479,7 @@ def ensure_assets(assets_dir=None):
     assets_dir = assets_dir or _ASSETS_DIR
     os.makedirs(assets_dir, exist_ok=True)
     world_ids = list(WORLDS)
-    version = "3.2.0"
+    version = "3.3.0"
 
     meta_path = os.path.join(assets_dir, ".asset_cache_version")
     cached = None

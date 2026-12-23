@@ -95,16 +95,16 @@ class TestSpawnPose:
     def test_spawn_exact_rigid_bones(self):
         physics = fresh_physics()
         min_len, max_len = physics.bone_lengths()
-        assert min_len == pytest.approx(0.12, abs=0.01)
-        assert max_len == pytest.approx(0.36, abs=0.01)
+        assert min_len == pytest.approx(0.10, abs=0.01)
+        assert max_len == pytest.approx(0.39, abs=0.01)
 
     def test_spawn_feet_rest_on_launcher(self):
         physics = fresh_physics()
-        # Launcher top is y=1.4, foot radius is 0.075 → feet at y=1.5.
+        # Launcher top is y=1.4; foot radius is 0.075 → feet at y=1.475 with the sole on the platform.
         for side in ("foot_l", "foot_r"):
             node = physics.nodes[side]
-            assert node.y == pytest.approx(1.5, abs=0.01)
-            assert node.y >= node.r
+            assert node.y == pytest.approx(1.475, abs=0.01)
+            assert node.y - node.r == pytest.approx(1.4, abs=0.01)
 
     def test_bones_cover_all_nodes(self):
         involved = set()
@@ -610,9 +610,11 @@ class TestDirectionalBoneTrauma:
         report = physics.damage_report()
         # The landing impact should register at the feet/legs (not in the head).
         ankle_r = report["bones"]["ankle_r"]
-        cranium = report["bones"]["cranium"]
+        frontal = report["bones"]["frontal_bone"]
         assert ankle_r["impulse_ns"] > 0.0 or ankle_r["grade"] != "intact"
-        assert cranium["impulse_ns"] >= 0.0
+        assert frontal["impulse_ns"] >= 0.0
+        # A landing impact on the feet should never read as cranial trauma.
+        assert frontal["grade"] != "comminuted"
 
     def test_settled_grade_uses_thresholds(self):
         from simulations.ragdoll.backend.bones import grade_for
@@ -640,14 +642,14 @@ class TestDirectionalBoneTrauma:
 
 
 class TestBonePoseOutput:
-    def test_bone_poses_cover_all_60_bones(self):
+    def test_bone_poses_cover_all_77_bones(self):
         from simulations.ragdoll.backend.bones import ANATOMICAL_BONES
         physics = fresh_physics()
         physics.launch()
         for _ in range(30):
             physics.step()
         poses = physics.bone_poses()
-        assert len(poses) == len(ANATOMICAL_BONES) == 60
+        assert len(poses) == len(ANATOMICAL_BONES) == 77
         for pose in poses:
             for v in (pose["x"], pose["y"], pose["z"]):
                 assert math.isfinite(v)
