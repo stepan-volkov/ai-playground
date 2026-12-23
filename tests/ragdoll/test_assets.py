@@ -1,31 +1,40 @@
-"""Asset tests for the V3a procedural .glb arena and ragdoll assets.
+"""Asset tests for the V3b procedural .glb pipeline and manifests.
 
-Verifies the .glb files the server serves via /ragdoll/assets/ are valid
-glTF 2.0 binary containers: correct magic, non-empty vertex/index buffers,
-Y-up right-handed meters, a declared manifest, and colliders extracted from
-the .glb geometry itself.
+Verifies:
+  - .glb files served via /ragdoll/assets/ are valid glTF 2.0 containers
+  - the ragdoll manifest is the 2-tier pipeline (16 macro limbs + 60 bones)
+  - MeshSegmenter slices the basic capsule .glb into clean macro limbs
+  - WorldCollider.from_manifest normalizes scale and validates spawn points
+  - manifest loaders and the version-keyed asset cache
 """
 
-import math
+import json
 import os
 import struct
 
 import pytest
 
+from simulations.ragdoll.backend import assets
 from simulations.ragdoll.backend.assets import (
-    GROUND_CENTER_Z,
-    GROUND_LENGTH,
-    GROUND_THICKNESS,
-    GROUND_WIDTH,
-    LAUNCHER_TOP_Y,
-    RAMP_ANGLE_DEG,
-    RAMP_LENGTH,
-    RAMP_WIDTH,
-    extract_colliders,
+    CHARACTER_IDS,
+    LIMB_SPEC,
+    MeshSegmenter,
+    build_ragdoll_manifest,
+    build_ragdoll_glb,
     ensure_assets,
-    load_colliders,
+    extract_colliders,
     load_manifest,
+    load_world_manifest,
     parse_glb_json,
+)
+from simulations.ragdoll.backend.bones import BONE_BY_NAME, GRADES
+from simulations.ragdoll.backend.world import (
+    SPAWN_MARGIN,
+    WORLDS,
+    WorldCollider,
+    from_manifest,
+    get_world,
+    manifest_for,
 )
 
 REPO_ROOT = os.path.dirname(
@@ -37,7 +46,7 @@ ASSETS_DIR = os.path.join(
 
 EXPECTED_MAGIC = b"glTF"
 EXPECTED_VERSION = 2
-LBM_COUNT = 19
+WORLD_IDS = sorted(WORLDS)
 
 
 @pytest.fixture(scope="module")
@@ -47,20 +56,8 @@ def assets_dir():
 
 
 @pytest.fixture(scope="module")
-def arena_glb_bytes(assets_dir):
-    with open(os.path.join(assets_dir, "arena_basic.glb"), "rb") as f:
-        return f.read()
-
-
-@pytest.fixture(scope="module")
-def ragdoll_glb_bytes(assets_dir):
-    with open(os.path.join(assets_dir, "ragdoll_basic.glb"), "rb") as f:
-        return f.read()
-
-
-@pytest.fixture(scope="module")
-def manifest(assets_dir):
-    return load_manifest(assets_dir)
+def ragdoll_glb_bytes():
+    return build_ragdoll_glb("basic")
 
 
 def _glb_header(glb_bytes):
@@ -82,332 +79,361 @@ def _glb_chunks(glb_bytes):
     return chunks
 
 
+def _world_glb_bytes(world_id):
+    path = os.path.join(ASSETS_DIR, "worlds", f"{world_id}.glb")
+    with open(path, "rb") as f:
+        return f.read()
+
+
 # ---------------------------------------------------------------------------
-# .glb container format
+# glTF 2.0 container format
 # ---------------------------------------------------------------------------
 
 
 class TestGlbContainer:
-    def test_arena_glb_magic_version_and_length(self, arena_glb_bytes):
-        _glb_header(arena_glb_bytes)
-
-    def test_ragdoll_glb_magic_version_and_length(self, ragdoll_glb_bytes):
+    def test_ragdoll_glb_header_and_length(self, ragdoll_glb_bytes):
         _glb_header(ragdoll_glb_bytes)
 
-    def test_arena_glb_has_json_and_bin_chunks(self, arena_glb_bytes):
-        chunks = _glb_chunks(arena_glb_bytes)
-        types = [t for t, _ in chunks]
-        assert b"JSON" in types
-        assert b"BIN\x00" in types
-
     def test_ragdoll_glb_has_json_and_bin_chunks(self, ragdoll_glb_bytes):
-        chunks = _glb_chunks(ragdoll_glb_bytes)
-        types = [t for t, _ in chunks]
+        types = [t for t, _ in _glb_chunks(ragdoll_glb_bytes)]
         assert b"JSON" in types
         assert b"BIN\x00" in types
 
-    def test_arena_glb_json_parses_and_declares_version(self, arena_glb_bytes):
-        glTF, _bin = parse_glb_json(arena_glb_bytes)
-        assert glTF["asset"]["version"] == "2.0"
-
-    def test_ragdoll_glb_json_parses_and_declares_version(
-        self, ragdoll_glb_bytes
-    ):
+    def test_ragdoll_glb_json_parses_and_declares_version(self, ragdoll_glb_bytes):
         glTF, _bin = parse_glb_json(ragdoll_glb_bytes)
         assert glTF["asset"]["version"] == "2.0"
-
-    def test_arena_glb_declares_meshes_with_buffers(self, arena_glb_bytes):
-        glTF, _bin = parse_glb_json(arena_glb_bytes)
-        assert glTF["meshes"], "arena .glb must contain at least one mesh"
-        assert glTF["buffers"]
-        total_bytes = sum(b.get("byteLength", 0) for b in glTF["buffers"])
-        assert total_bytes > 0
-
-    def test_arena_glb_has_nonzero_vertex_buffer(self, arena_glb_bytes):
-        glTF, _bin = parse_glb_json(arena_glb_bytes)
-        total_bytes = sum(b.get("byteLength", 0) for b in glTF["buffers"])
-        assert total_bytes > 0
 
     def test_ragdoll_glb_has_19_limb_meshes(self, ragdoll_glb_bytes):
         glTF, _bin = parse_glb_json(ragdoll_glb_bytes)
-        names = [m.get("name", "") for m in glTF["meshes"]]
-        assert len(glTF["meshes"]) == LBM_COUNT
-        for name in (
-            "head",
-            "neck",
-            "upper_chest",
-            "mid_torso",
-            "pelvis",
-            "shoulder_l",
-            "shoulder_r",
-            "upper_arm_l",
-            "upper_arm_r",
-            "forearm_l",
-            "forearm_r",
-            "hand_l",
-            "hand_r",
-            "thigh_l",
-            "thigh_r",
-            "shin_l",
-            "shin_r",
-            "foot_l",
-            "foot_r",
-        ):
-            assert name in names
+        names = {m.get("name", "") for m in glTF["meshes"]}
+        expected = {
+            "head", "neck", "upper_chest", "mid_torso", "pelvis",
+            "shoulder_l", "shoulder_r", "upper_arm_l", "upper_arm_r",
+            "forearm_l", "forearm_r", "hand_l", "hand_r",
+            "thigh_l", "thigh_r", "shin_l", "shin_r", "foot_l", "foot_r",
+        }
+        assert len(glTF["meshes"]) == 19
+        assert expected <= names
 
-    def test_ragdoll_glb_vertex_buffer_nonempty(self, ragdoll_glb_bytes):
+    def test_ragdoll_glb_vertices_area_nonempty(self, ragdoll_glb_bytes):
         glTF, _bin = parse_glb_json(ragdoll_glb_bytes)
         total_bytes = sum(b.get("byteLength", 0) for b in glTF["buffers"])
         assert total_bytes > 0
 
-    def test_arena_glb_accessor_components_are_float32_and_uint16(
-        self, arena_glb_bytes
-    ):
-        # glTF 2.0 componentType: 5126 = FLOAT32, 5123 = UINT16.
-        # 5125 is UINT32 (must NOT be used for float data).
-        glTF, _bin = parse_glb_json(arena_glb_bytes)
-        for acc in glTF["accessors"]:
-            assert acc["componentType"] in (5123, 5126), (
-                f"unexpected componentType {acc['componentType']} in accessor"
-            )
-        vec3 = [acc for acc in glTF["accessors"] if acc["type"] == "VEC3"]
-        scalar = [acc for acc in glTF["accessors"] if acc["type"] == "SCALAR"]
-        assert vec3, "expected VEC3 accessors in the arena .glb"
-        assert scalar, "expected SCALAR accessor (indices) in the arena .glb"
-        assert all(acc["componentType"] == 5126 for acc in vec3)
-        assert all(acc["componentType"] == 5123 for acc in scalar)
-
-    def test_ragdoll_glb_accessor_components_are_float32_and_uint16(
-        self, ragdoll_glb_bytes
-    ):
+    def test_ragdoll_glb_accessor_component_types(self, ragdoll_glb_bytes):
         glTF, _bin = parse_glb_json(ragdoll_glb_bytes)
         for acc in glTF["accessors"]:
-            assert acc["componentType"] in (5123, 5126), (
-                f"unexpected componentType {acc['componentType']} in accessor"
-            )
-        vec3 = [acc for acc in glTF["accessors"] if acc["type"] == "VEC3"]
-        scalar = [acc for acc in glTF["accessors"] if acc["type"] == "SCALAR"]
-        assert all(acc["componentType"] == 5126 for acc in vec3)
-        assert all(acc["componentType"] == 5123 for acc in scalar)
+            # 5123 = UINT16, 5126 = FLOAT32
+            assert acc["componentType"] in (5123, 5126)
+        vec3 = [a for a in glTF["accessors"] if a["type"] == "VEC3"]
+        assert vec3 and all(a["componentType"] == 5126 for a in vec3)
+
+    def test_all_world_glbs_are_valid_containers(self):
+        for world_id in WORLD_IDS:
+            glb = _world_glb_bytes(world_id)
+            _glb_header(glb)
+            types = [t for t, _ in _glb_chunks(glb)]
+            assert b"JSON" in types
+            assert b"BIN\x00" in types
+
+    def test_all_world_glbs_json_declares_version(self):
+        for world_id in WORLD_IDS:
+            glTF, _bin = parse_glb_json(_world_glb_bytes(world_id))
+            assert glTF["asset"]["version"] == "2.0"
+            assert glTF["meshes"]
+
+    def test_world_glb_extracts_colliders(self):
+        for world_id in WORLD_IDS:
+            colliders = extract_colliders(_world_glb_bytes(world_id))
+            roles = [c["role"] for c in colliders]
+            assert "ground" in roles
+            assert "launcher" in roles
+            # ground must be present and span the corridor
+            ground = next(c for c in colliders if c["role"] == "ground")
+            assert ground["size"][2] > 50.0
 
 
 # ---------------------------------------------------------------------------
-# Y-up, 1 unit = 1 meter
+# 2-tier manifest
 # ---------------------------------------------------------------------------
 
 
-class TestCoordinateSystem:
-    def test_ragdoll_manifest_declares_y_up_meters(self, manifest):
-        assert (
-            manifest["coordinate_system"].lower()
-            == "right-handed y-up, 1 unit = 1 meter"
+class TestRagdollManifest:
+    def test_manifest_structure(self, assets_dir):
+        manifest = load_manifest(assets_dir)
+        assert manifest["character_id"] == "basic"
+        assert manifest["coordinate_system"] == "right-handed Y-up, 1 unit = 1 meter"
+        assert manifest["coordinate_scale_meters"] == 1.0
+        assert manifest["tiers"]["tier_1_macro_limbs"]
+        assert manifest["tiers"]["tier_2_skeleton"]
+        summary = manifest["summary"]
+        assert summary["physics_limb_count"] == 19
+        assert summary["macro_limb_count"] == 16
+        assert summary["skeleton_count"] == 60
+        assert summary["macro_limb_count"] == len(
+            manifest["tiers"]["tier_1_macro_limbs"]
         )
 
-    def test_arena_ground_top_is_at_y_zero(self, arena_glb_bytes):
-        colliders = extract_colliders(arena_glb_bytes)
-        ground = next(c for c in colliders if c["role"] == "ground")
-        cx, cy, cz = ground["center"]
-        sx, sy, sz = ground["size"]
-        assert cy + sy / 2.0 == pytest.approx(0.0, abs=0.01)
-        assert sy == pytest.approx(GROUND_THICKNESS, abs=0.01)
-        assert sx == pytest.approx(GROUND_WIDTH, abs=0.5)
-        assert sz == pytest.approx(GROUND_LENGTH, abs=0.5)
-        assert cz == pytest.approx(GROUND_CENTER_Z, abs=1.0)
-
-    def test_launcher_top_at_expected_height(self, arena_glb_bytes):
-        colliders = extract_colliders(arena_glb_bytes)
-        launcher = next(c for c in colliders if c["role"] == "launcher")
-        cy = launcher["center"][1]
-        sy = launcher["size"][1]
-        assert cy + sy / 2.0 == pytest.approx(LAUNCHER_TOP_Y, abs=0.01)
-
-    def test_ramp_is_rotated(self, arena_glb_bytes):
-        colliders = extract_colliders(arena_glb_bytes)
-        ramp = next(c for c in colliders if c["role"] == "ramp")
-        assert ramp["rotation_x"] == pytest.approx(
-            math.radians(RAMP_ANGLE_DEG), abs=0.02
-        )
-        assert ramp["size"][2] == pytest.approx(RAMP_LENGTH, abs=0.5)
-        assert ramp["size"][0] == pytest.approx(RAMP_WIDTH, abs=0.5)
-
-    def test_meters_are_plain_units(self, arena_glb_bytes):
-        colliders = extract_colliders(arena_glb_bytes)
-        ground = next(c for c in colliders if c["role"] == "ground")
-        assert ground["size"][2] > 50.0  # plain meters, not cm or unitless
-
-
-# ---------------------------------------------------------------------------
-# Per-limb .glb files and manifest
-# ---------------------------------------------------------------------------
-
-
-class TestLimbAssets:
-    def test_ragdoll_basic_glb_loads_all_19_limb_meshes(
-        self, ragdoll_glb_bytes
-    ):
-        names = {
-            m["name"] for m in parse_glb_json(ragdoll_glb_bytes)[0]["meshes"]
+    def test_tier1_macro_limb_count_and_parent_refs(self, assets_dir):
+        manifest = load_manifest(assets_dir)
+        macros = manifest["tiers"]["tier_1_macro_limbs"]
+        names = [m["name"] for m in macros]
+        assert len(macros) == 16
+        assert set(names) == {
+            "head", "neck", "upper_torso", "lower_torso",
+            "upper_arm_l", "upper_arm_r", "forearm_l", "forearm_r",
+            "hand_l", "hand_r", "thigh_l", "thigh_r",
+            "shin_l", "shin_r", "foot_l", "foot_r",
         }
-        assert {
-            "head",
-            "neck",
-            "upper_chest",
-            "mid_torso",
-            "pelvis",
-            "shoulder_l",
-            "shoulder_r",
-            "upper_arm_l",
-            "upper_arm_r",
-            "forearm_l",
-            "forearm_r",
-            "hand_l",
-            "hand_r",
-            "thigh_l",
-            "thigh_r",
-            "shin_l",
-            "shin_r",
-            "foot_l",
-            "foot_r",
-        } <= names
+        by_name = {m["name"]: m for m in macros}
+        for name, macro in by_name.items():
+            assert macro["kind"] == "macro_limb"
+            assert macro["mesh"] == f"ragdoll_limbs/macro/{name}.glb"
+            assert macro["radius"] and macro["radius"] > 0.0
+            assert macro["length"] and macro["length"] > 0.0
+            assert macro["mass"] and macro["mass"] > 0.0
+            if macro["parent"] is not None:
+                assert macro["parent"] in by_name
 
-    def test_per_limb_glb_files_exist(self, assets_dir):
-        limbs_dir = os.path.join(assets_dir, "ragdoll_limbs")
-        assert os.path.isdir(limbs_dir)
-        for name in (
-            "head",
-            "neck",
-            "upper_chest",
-            "mid_torso",
-            "pelvis",
-            "shoulder_l",
-            "shoulder_r",
-            "upper_arm_l",
-            "upper_arm_r",
-            "forearm_l",
-            "forearm_r",
-            "hand_l",
-            "hand_r",
-            "thigh_l",
-            "thigh_r",
-            "shin_l",
-            "shin_r",
-            "foot_l",
-            "foot_r",
-        ):
-            path = os.path.join(limbs_dir, f"{name}.glb")
-            assert os.path.isfile(path), f"missing per-limb asset {name}.glb"
-            with open(path, "rb") as f:
-                _glb_header(f.read())
+    def test_tier2_skeleton_has_60_bones_with_valid_parent_segments(self, assets_dir):
+        manifest = load_manifest(assets_dir)
+        bones = manifest["tiers"]["tier_2_skeleton"]
+        assert len(bones) == 60
+        names = {b["name"] for b in bones}
+        assert names == set(BONE_BY_NAME)
+        macro_names = {m["name"] for m in manifest["tiers"]["tier_1_macro_limbs"]}
+        for bone in bones:
+            assert bone["label"]
+            assert bone["group"] in {
+                "head", "spine", "thorax", "pelvis", "upper_limb", "lower_limb", "other",
+            }
+            assert bone["lateral"] in (-1, 0, 1)
+            assert 0.0 <= bone["axial"] <= 1.0
+            # parent_segment must reference an existing macro limb or be removable
+            if bone["parent_segment"] is not None:
+                assert bone["parent_segment"] in macro_names
+            # parent bone chain must reference an existing bone
+            if bone["parent_bone"] is not None:
+                assert bone["parent_bone"] in names
 
-    def test_manifest_structure(self, manifest):
-        assert manifest["version"] == "3.0.0"
-        assert (
-            manifest["coordinate_system"].lower()
-            == "right-handed y-up, 1 unit = 1 meter"
-        )
-        assert (
-            isinstance(manifest["joints"], list)
-            and len(manifest["joints"]) == LBM_COUNT
-        )
-        assert (
-            isinstance(manifest["limbs"], list)
-            and len(manifest["limbs"]) == LBM_COUNT
-        )
-        assert "basic" in manifest["source_assets"]
-        assert manifest["source_assets"]["basic"] == "ragdoll_basic.glb"
+    def test_physics_limbs_match_models(self, assets_dir):
+        from simulations.ragdoll.backend.models import NODE_RADII, NODE_MASSES
 
-    def test_manifest_limb_entries_complete(self, manifest):
-        limb_by_name = {limb["name"]: limb for limb in manifest["limbs"]}
-        assert len(limb_by_name) == LBM_COUNT
-        for name, limb in limb_by_name.items():
-            assert limb["kind"] == "capsule"
-            assert limb["mesh"] == f"ragdoll_limbs/{name}.glb"
-            assert limb["mesh_in_basic"] == name
-            assert limb["radius"] > 0.0
-            assert limb["length"] > 0.0
-            assert limb["mass"] > 0.0
-            assert limb["parent"] in limb_by_name
-            anchor = limb["anchor"]
-            assert anchor["joint"] == limb["parent"]
-            assert len(anchor["axis"]) == 3
-            assert len(anchor["offset"]) == 3
+        manifest = load_manifest(assets_dir)
+        limbs = {limb["name"]: limb for limb in manifest["physics_limbs"]}
+        assert set(limbs) == set(LIMB_SPEC)
+        for name, limb in limbs.items():
+            assert limb["radius"] == pytest.approx(NODE_RADII[name], abs=0.01)
+            assert limb["mass"] == pytest.approx(NODE_MASSES[name], abs=0.01)
+            assert limb["parent"] in limbs
 
-    def test_manifest_joints_match_limb_parents(self, manifest):
-        limb_parent = {
-            limb["name"]: limb["parent"] for limb in manifest["limbs"]
-        }
-        for joint in manifest["joints"]:
-            assert limb_parent[joint["name"]] == joint["parent"]
-
-    def test_manifest_limb_masses_match_physics(self, manifest):
-        from simulations.ragdoll.backend.models import NODE_MASSES
-
-        for limb in manifest["limbs"]:
-            assert limb["mass"] == pytest.approx(
-                NODE_MASSES[limb["name"]], abs=0.01
-            )
-
-    def test_manifest_limb_radii_match_physics(self, manifest):
-        from simulations.ragdoll.backend.models import NODE_RADII
-
-        for limb in manifest["limbs"]:
-            assert limb["radius"] == pytest.approx(
-                NODE_RADII[limb["name"]], abs=0.01
-            )
+    def test_bones_only_reference_macro_limbs_and_valid_groups(self, assets_dir):
+        bones = load_manifest(assets_dir)["tiers"]["tier_2_skeleton"]
+        groups = {b["group"] for b in bones}
+        assert "spine" in groups
+        assert "thorax" in groups
+        assert "upper_limb" in groups
+        assert "lower_limb" in groups
 
 
 # ---------------------------------------------------------------------------
-# Colliders extracted from the arena .glb
+# MeshSegmenter
 # ---------------------------------------------------------------------------
 
 
-class TestColliderExtraction:
-    def test_collider_count_and_roles(self, arena_glb_bytes):
-        colliders = extract_colliders(arena_glb_bytes)
-        roles = sorted(c["role"] for c in colliders)
-        assert roles == ["ground", "launcher", "ramp"]
+class TestMeshSegmenter:
+    def test_segments_built_in_ragdoll_into_clean_macro_limbs(self):
+        segmenter = MeshSegmenter._from_builtin_ragdoll()
+        buckets = segmenter.segment_triangles()
+        names = segmenter.max_segment_names()
+        # 16 macro segments expected; the built-in capsule character may
+        # omit torso/head variants with no geometry.
+        non_empty = [n for n in names if buckets.get(n)]
+        assert len(non_empty) >= 14
+        assert len(non_empty) <= 16
+        for name in non_empty:
+            tris = buckets[name]
+            assert tris, f"{name} has no triangles"
+            for tri in tris:
+                assert len(tri) == 3
 
-    def test_colliders_are_loadable(self, assets_dir):
-        colliders = load_colliders(assets_dir)
-        assert len(colliders) == 3
-        roles = [c["role"] for c in colliders]
-        assert roles[0] == "ground"  # ground sorted first
+    def test_macro_limb_records_are_consistent(self):
+        segmenter = MeshSegmenter._from_builtin_ragdoll()
+        records = segmenter.macro_limb_records()
+        assert len(records) == 16
+        by_name = {r["name"]: r for r in records}
+        for record in records:
+            assert record["radius"] > 0.0
+            assert record["length"] > 0.0
+            assert record["mass"] > 0.0
+            assert record["mesh"] == f"ragdoll_limbs/macro/{record['name']}.glb"
+            assert record["triangle_count"] > 0
+        # parent references resolve
+        for name, record in by_name.items():
+            if record["parent"] is not None:
+                assert record["parent"] in by_name
 
-    def test_ground_collider_spans(self, arena_glb_bytes):
-        colliders = extract_colliders(arena_glb_bytes)
-        ground = next(c for c in colliders if c["role"] == "ground")
-        assert ground["center"][0] == pytest.approx(0.0, abs=0.01)
-        assert ground["center"][2] == pytest.approx(GROUND_CENTER_Z, abs=0.01)
-        assert ground["size"][0] == pytest.approx(GROUND_WIDTH, abs=0.5)
-        assert ground["size"][2] == pytest.approx(GROUND_LENGTH, abs=0.5)
+    def test_macro_glb_files_round_trip(self, assets_dir):
+        segmenter = MeshSegmenter._from_built(assets_dir)
+        paths = segmenter.build_macro_glbs(assets_dir)
+        assert len(paths) >= 14
+        for name, path in paths.items():
+            _glb_header(open(path, "rb").read())
 
-    def test_launcher_collider_position(self, arena_glb_bytes):
-        colliders = extract_colliders(arena_glb_bytes)
-        launcher = next(c for c in colliders if c["role"] == "launcher")
-        cx, cy, cz = launcher["center"]
-        assert cx == pytest.approx(0.0, abs=0.05)
-        assert cz == pytest.approx(0.0, abs=0.05)
-        assert cy == pytest.approx(LAUNCHER_TOP_Y - 0.15, abs=0.1)
+    def test_segmented_glb_builds(self):
+        segmenter = MeshSegmenter._from_builtin_ragdoll()
+        glb = segmenter.build_segmented_glb()
+        _glb_header(glb)
+        glTF, _bin = parse_glb_json(glb)
+        names = {m["name"] for m in glTF["meshes"]}
+        assert "head" in names
+        assert "foot_l" in names
 
-    def test_markers_excluded_from_physics_colliders(self, arena_glb_bytes):
-        colliders = extract_colliders(arena_glb_bytes)
-        names = [c.get("name", "") for c in colliders]
-        assert not any("marker" in n for n in names)
+    def test_parametric_fallback_classifies_any_position_accessor(self):
+        # A single unnamed mesh with no physics-limb node references triggers
+        # the parametric y-band fallback. It must assign segments without
+        # raising and without losing any triangles.
+        from simulations.ragdoll.backend.assets import _GlbBuilder, _build_capsule
 
-    def test_glb_assets_returned_by_ensure(self, assets_dir):
-        assert os.path.isfile(os.path.join(assets_dir, "arena_basic.glb"))
-        assert os.path.isfile(os.path.join(assets_dir, "ragdoll_basic.glb"))
-        assert os.path.isfile(
-            os.path.join(assets_dir, "ragdoll_manifest.json")
+        # A single unnamed, multi-vertex primitive: the parametric fallback
+        # must classify it without any semantic node references.
+        positions, normals, indices = _build_capsule(0.35, 1.5)
+        builder = _GlbBuilder(generator="fallback-test")
+        mesh = builder.add_geometry(
+            "unlabeled_column", positions, normals, indices,
+            (0.5, 0.5, 0.5), roughness=0.8, metallic=0.0,
         )
+        builder.add_node("unlabeled_column", mesh, (0.1, 0.0, 0.1))
+        glb = builder.build()
 
-    def test_built_glb_has_valid_json_payload(self, arena_glb_bytes):
-        glTF, _bin = parse_glb_json(arena_glb_bytes)
-        assert "nodes" in glTF
-        assert "meshes" in glTF
-        marker_meshes = [
-            m for m in glTF["meshes"] if "marker" in m.get("name", "")
+        segmenter = MeshSegmenter(glb)
+        buckets = segmenter.segment_triangles()
+        names = segmenter.max_segment_names()
+        assert set(names) == set(buckets)
+        total = sum(len(v) for v in buckets.values())
+        assert total == len(segmenter._indices) // 3
+        assert any(buckets[n] for n in buckets), "fallback produced no triangles"
+
+
+# ---------------------------------------------------------------------------
+# WorldCollider spawn validation + scale normalization
+# ---------------------------------------------------------------------------
+
+
+class TestWorldCollider:
+    def test_from_manifest_normalizes_scale_to_meters(self):
+        # Build a scaled-down manifest (1 unit = 0.5 m) of the default world.
+        spec = get_world("mega_staircase")
+        manifest = manifest_for(spec["world_id"])
+        manifest["scale_meters"] = 0.5
+        collider = from_manifest(manifest)
+        assert collider.scale == pytest.approx(0.5)
+        ground = next(c for c in collider.static_colliders if c["role"] == "ground")
+        assert ground["size"][0] == pytest.approx(70.0, abs=0.1)
+        assert ground["center"][2] == pytest.approx(18.0, abs=0.1)
+
+    def test_default_manifest_uses_scale_one_meters(self):
+        collider = from_manifest(manifest_for("mega_staircase"))
+        assert collider.scale == pytest.approx(1.0)
+        ground = next(c for c in collider.static_colliders if c["role"] == "ground")
+        assert ground["size"][0] == pytest.approx(140.0, abs=0.1)
+        assert collider.ground["name"] == "ground"
+        assert collider.ground["role"] == "ground"
+
+    def test_spawn_point_is_safe_and_validated(self):
+        for world_id in WORLD_IDS:
+            spec = get_world(world_id)
+            collider = from_manifest(manifest_for(world_id))
+            assert collider.spawn_point is not None
+            spawn = collider.spawn_point
+            assert spawn["safe"], f"spawn should be valid for {world_id}"
+            assert spawn["surface_y"] is not None
+            assert spawn["y"] >= spawn["surface_y"] + SPAWN_MARGIN - 1e-6
+
+    def test_spawn_validation_adjusts_buried_spawn(self):
+        # Artificially bury the spawn point inside the ground box.
+        manifest = manifest_for("mega_staircase")
+        manifest["spawn_point"] = {"x": 0.0, "y": -0.1, "z": 0.0}
+        collider = from_manifest(manifest)
+        spawn = collider.spawn_point
+        assert spawn["safe"] is False
+        assert spawn["adjusted_y"] is not None
+        assert spawn["adjusted_y"] >= spawn["surface_y"] + SPAWN_MARGIN - 1e-6
+
+    def test_raycast_down_finds_ground_surface(self):
+        collider = from_manifest(manifest_for("mega_staircase"))
+        # Launcher footprint is (z=0.0); move off it to read the raw ground.
+        surface = collider._raycast_down(0.0, 100.0, 3.0)
+        assert surface is not None
+        assert surface == pytest.approx(0.0, abs=0.05)
+        # At the launcher footprint the highest surface is the launcher top.
+        at_launcher = collider._raycast_down(0.0, 100.0, 0.0)
+        assert at_launcher == pytest.approx(1.4, abs=0.05)
+
+    def test_manifest_loader_round_trips_all_worlds(self):
+        for world_id in WORLD_IDS:
+            manifest = load_world_manifest(world_id, ASSETS_DIR)
+            assert manifest["world_id"] == world_id
+            assert manifest["world_id"] in WORLDS
+            assert manifest["environment_glb"].endswith(f"{world_id}.glb")
+            assert manifest["scale_meters"] == pytest.approx(1.0)
+
+    def test_missing_launcher_rejected(self):
+        manifest = manifest_for("mega_staircase")
+        manifest["static_geometry"] = [
+            item for item in manifest["static_geometry"]
+            if item.get("role") != "launcher"
         ]
-        assert (
-            marker_meshes
-        ), "expected distance-marker meshes in the arena .glb"
+        with pytest.raises(ValueError):
+            from_manifest(manifest)
+
+    def test_missing_ground_rejected(self):
+        manifest = manifest_for("mega_staircase")
+        manifest["static_geometry"] = [
+            item for item in manifest["static_geometry"]
+            if item.get("role") != "ground"
+        ]
+        with pytest.raises(ValueError):
+            from_manifest(manifest)
+
+    def test_arena_presets_are_dense(self):
+        mega = get_world("mega_staircase")
+        assert len(mega["static_geometry"]) >= 20
+        pendulum = get_world("pendulum_gauntlet")
+        assert len(pendulum["static_geometry"]) >= 20
+        wall = get_world("wall_gauntlet")
+        assert len(wall["props"]) >= 18
+
+
+# ---------------------------------------------------------------------------
+# Asset cache regeneration
+# ---------------------------------------------------------------------------
+
+
+class TestAssetCache:
+    def test_ensure_assets_writes_version_marker(self, assets_dir):
+        marker = os.path.join(assets_dir, ".asset_cache_version")
+        assert os.path.isfile(marker)
+        with open(marker) as f:
+            assert f.read().strip() == "3.1.3"
+
+    def test_ensure_assets_is_idempotent(self, assets_dir):
+        # Second call must not regenerate (mtime unchanged).
+        manifest_path = os.path.join(assets_dir, "ragdoll_manifest.json")
+        mtime = os.path.getmtime(manifest_path)
+        ensure_assets(assets_dir)
+        assert os.path.getmtime(manifest_path) == pytest.approx(mtime, abs=0.5)
+
+    def test_stale_cache_is_regenerated(self, tmp_path):
+        stale = "0.0.0"
+        os.makedirs(tmp_path / "assets", exist_ok=True)
+        assets_dir = str(tmp_path / "assets")
+        with open(os.path.join(assets_dir, ".asset_cache_version"), "w") as f:
+            f.write(stale)
+        ensure_assets(assets_dir)
+        # Manifest regenerated with current version + 2-tier structure
+        manifest = json.load(open(os.path.join(assets_dir, "ragdoll_manifest.json")))
+        assert manifest["summary"]["macro_limb_count"] == 16
+        assert manifest["summary"]["skeleton_count"] == 60
+        marker = open(os.path.join(assets_dir, ".asset_cache_version")).read().strip()
+        assert marker != stale

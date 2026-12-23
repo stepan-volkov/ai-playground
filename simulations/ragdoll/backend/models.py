@@ -15,7 +15,7 @@ import math
 # Physical constants (SI units: meters, seconds, kg).
 GRAVITY = 9.81
 DRAG_COEFFICIENT = 0.01
-PHYSICS_DT = 1.0 / 120.0
+PHYSICS_DT = 1.0 / 90.0  # 90 Hz fixed-timestep solver (V3b)
 
 # Restitution & friction surfaces (per the V3a realistic-impact spec): low
 # impact restitution so the ragdoll thuds, plus a resting-contact threshold
@@ -70,9 +70,9 @@ SPAWN_Y = LAUNCHER_TOP_Y
 
 # Launch preset bounds.
 PRESET_ANGLE_MIN_DEG = 10.0  # pitch
-PRESET_ANGLE_MAX_DEG = 80.0
-PRESET_YAW_MIN_DEG = -45.0
-PRESET_YAW_MAX_DEG = 45.0
+PRESET_ANGLE_MAX_DEG = 85.0
+PRESET_YAW_MIN_DEG = -75.0
+PRESET_YAW_MAX_DEG = 75.0
 PRESET_POWER_MIN_MPS = 5.0
 PRESET_POWER_MAX_MPS = 40.0
 PRESET_SPIN_MIN_RADS = -8.0

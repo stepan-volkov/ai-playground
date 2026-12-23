@@ -3,9 +3,13 @@
 The browser only renders server-owned physics state and forwards user
 actions. Physics (launch, integration, constraints, ground impact, settling)
 runs continuously on the server; this blueprint owns no physics itself.
+
+/ragdoll/state is served from an atomically-swapped immutable snapshot so
+polling never touches the physics thread (see simulation.py).
 """
 
 import os
+import re
 import threading
 
 from flask import Blueprint, jsonify, request, send_from_directory
@@ -13,11 +17,17 @@ from flask import Blueprint, jsonify, request, send_from_directory
 from simulations.ragdoll.backend.simulation import (
     MAX_SPEED,
     MIN_SPEED,
+    get_snapshot,
     ragdoll_sim,
     ragdoll_state,
+    reset_state,
+    set_character,
+    set_world,
     state_lock,
     simulation_loop,
+    _publish_snapshot,
 )
+from simulations.ragdoll.backend.world import get_world, manifest_for
 from simulations.ragdoll.backend.physics import clamp_preset
 
 _simulation_started = False
@@ -28,6 +38,10 @@ _ROOT = os.path.join(os.path.dirname(__file__), '..', '..')
 _FRONTEND_DIR = os.path.join(_ROOT, 'simulations', 'ragdoll', 'frontend')
 _ASSETS_DIR = os.path.join(_ROOT, 'simulations', 'ragdoll', 'backend', 'assets')
 
+_ALLOWED_ASSET = re.compile(
+    r"^(ragdoll_basic\.glb|ragdoll_segmented\.glb|ragdoll_manifest\.json|world_manifest\.json|ragdoll_limbs/(macro/)?[\w.-]+\.glb|worlds/[\w.-]+\.glb|worlds/[\w.-]+/world_manifest\.json)$"
+)
+
 
 @ragdoll_bp.route('/')
 def serve_index():
@@ -37,9 +51,8 @@ def serve_index():
 
 @ragdoll_bp.route('/state')
 def get_state():
-    """Return the current authoritative simulation state."""
-    with state_lock:
-        return jsonify(ragdoll_sim.serialize_state())
+    """Return the current authoritative simulation state (lock-free)."""
+    return jsonify(get_snapshot())
 
 
 @ragdoll_bp.route('/frontend/<path:filename>')
@@ -53,7 +66,7 @@ def serve_asset_file(filename):
     """Serve generated .glb assets and the ragdoll manifest."""
     from simulations.ragdoll.backend.assets import ensure_assets
     ensure_assets()
-    if os.path.basename(filename) != filename and not filename.startswith('ragdoll_limbs/'):
+    if not _ALLOWED_ASSET.match(filename):
         return jsonify({'error': 'Invalid asset path'}), 400
     return send_from_directory(_ASSETS_DIR, filename)
 
@@ -61,14 +74,70 @@ def serve_asset_file(filename):
 def init_simulation():
     """Start the background physics loop. Idempotent."""
     global _simulation_started
-
     if not _simulation_started:
         thread = threading.Thread(target=simulation_loop, daemon=True)
         thread.start()
         _simulation_started = True
         print("Ragdoll simulation initialized.")
-
     return _simulation_started
+
+
+@ragdoll_bp.route('/world/load', methods=['POST'])
+def load_world():
+    """Hot-swap the active world; resets flight state.
+
+    Body: {"world_id": "<id>"}
+    """
+    data = request.get_json(silent=True) or {}
+    world_id = data.get('world_id')
+    if world_id is None:
+        world_id = data.get('world')
+    if not isinstance(world_id, str) or not world_id.strip():
+        return jsonify({'error': 'world_id is required'}), 400
+    try:
+        get_world(world_id)
+    except KeyError as exc:
+        return jsonify({'error': str(exc)}), 404
+    with state_lock:
+        try:
+            result = set_world(world_id)
+        except Exception as exc:
+            return jsonify({'error': str(exc)}), 400
+        ragdoll_state["paused"] = False
+        ragdoll_state["speed"] = 1.0
+    return jsonify({
+        "world_id": result["world_id"],
+        "ragdoll_id": result["ragdoll_id"],
+        "launched": False,
+        "settled": False,
+        "sim_time": 0.0,
+    })
+
+
+@ragdoll_bp.route('/character/load', methods=['POST'])
+def load_character():
+    """Hot-swap the active character; resets flight state.
+
+    Body: {"ragdoll_id": "<id>"}
+    """
+    data = request.get_json(silent=True) or {}
+    character_id = data.get('ragdoll_id') or data.get('character_id') or data.get('ragdoll')
+    if not isinstance(character_id, str) or not character_id.strip():
+        return jsonify({'error': 'ragdoll_id is required'}), 400
+    with state_lock:
+        try:
+            result = set_character(character_id)
+        except Exception as exc:
+            return jsonify({'error': str(exc)}), 400
+        ragdoll_state["paused"] = False
+        ragdoll_state["speed"] = 1.0
+    return jsonify({
+        "world_id": result["world_id"],
+        "ragdoll_id": result["ragdoll_id"],
+        "launched": False,
+        "settled": False,
+        "sim_time": 0.0,
+    })
 
 
 @ragdoll_bp.route('/control', methods=['POST'])
@@ -95,6 +164,7 @@ def control():
                 except ValueError as exc:
                     return jsonify({'error': str(exc)}), 400
             result = ragdoll_sim.launch()
+            _publish_snapshot()
         return jsonify(result)
 
     if action == 'pause':
@@ -122,10 +192,7 @@ def control():
 
     if action == 'reset':
         with state_lock:
-            ragdoll_sim.reset()
-            ragdoll_state['sim_time'] = 0.0
-            ragdoll_state['speed'] = 1.0
-            ragdoll_state['paused'] = False
+            reset_state()
         return jsonify({'sim_time': 0.0, 'speed': 1.0, 'paused': False})
 
     return jsonify({'error': 'Unknown action'}), 400

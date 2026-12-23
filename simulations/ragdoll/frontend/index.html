@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ccircle cx=%2250%22 cy=%2222%22 r=%2218%22 fill=%22%23E8B4B8%22/%3E%3Cpath d=%22M50 40 L50 70 M50 50 L22 62 M50 50 L78 62 M50 70 L28 94 M50 70 L72 94%22 stroke=%22%23FCD34D%22 stroke-width=%2212%22 stroke-linecap=%22round%22 fill=%22none%22/%3E%3C/svg%3E">
-    <title>Ragdoll Launch &amp; Fall</title>
+    <title>Ragdoll Launch &amp; Fall — 3D Arena Trauma Sim</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         html, body { height: 100%; }
@@ -19,7 +19,7 @@
 
         .panel {
             position: absolute;
-            background: rgba(10, 14, 24, 0.78);
+            background: rgba(10, 14, 24, 0.82);
             backdrop-filter: blur(10px);
             border: 1px solid rgba(255, 255, 255, 0.16);
             border-radius: 12px;
@@ -27,38 +27,27 @@
             box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
         }
 
-        #hud-top {
-            top: 16px; left: 16px; pointer-events: none;
-            max-width: 26rem;
-        }
-        .hud-title {
-            font-size: 15px; font-weight: 600; letter-spacing: 0.4px;
-            color: #FCD34D; margin-bottom: 6px;
-        }
-        .hud-status {
-            font-size: 12px; color: #b6c1d4; display: flex; gap: 8px; align-items: center;
-        }
+        /* ---- Top HUD ---- */
+        #hud-top { top: 16px; left: 16px; pointer-events: none; }
+        .hud-title { font-size: 15px; font-weight: 700; letter-spacing: 0.4px; color: #FCD34D; margin-bottom: 6px; }
+        .hud-status { display: flex; gap: 8px; align-items: center; font-size: 12px; color: #b6c1d4; }
         .pill {
             display: inline-block; padding: 2px 10px; border-radius: 999px;
-            font-size: 11px; font-weight: 600; letter-spacing: 0.5px;
-            text-transform: uppercase;
+            font-size: 11px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase;
         }
         .pill.pre { background: rgba(252, 211, 77, 0.18); color: #FCD34D; border: 1px solid rgba(252, 211, 77, 0.45); }
         .pill.flight { background: rgba(96, 165, 250, 0.18); color: #93C5FD; border: 1px solid rgba(96, 165, 250, 0.45); }
         .pill.settled { background: rgba(74, 222, 128, 0.18); color: #86EFAC; border: 1px solid rgba(74, 222, 128, 0.45); }
+        .pill.paused { background: rgba(248, 113, 113, 0.18); color: #FDA4AF; border: 1px solid rgba(248, 113, 113, 0.45); }
 
-        #controls {
-            top: 16px; left: 16px; width: 292px; margin-top: 78px;
-            pointer-events: auto;
+        /* ---- Launcher controls ---- */
+        #controls { top: 76px; left: 16px; width: 300px; pointer-events: auto; max-height: calc(100vh - 96px); overflow-y: auto; }
+        #controls h3, #telemetry h3, #report-card h3 {
+            font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase;
+            color: #FCD34D; margin-bottom: 10px;
         }
-        #controls h3, #telemetry h3 {
-            font-size: 12px; letter-spacing: 1.2px; text-transform: uppercase;
-            color: #FCD34D; margin-bottom: 12px;
-        }
-        .control-group { margin-bottom: 12px; }
-        .control-head {
-            display: flex; justify-content: space-between; font-size: 12px; color: #d4dae6; margin-bottom: 4px;
-        }
+        .control-group { margin-bottom: 11px; }
+        .control-head { display: flex; justify-content: space-between; font-size: 12px; color: #d4dae6; margin-bottom: 4px; }
         .control-head .val { color: #FCD34D; font-variant-numeric: tabular-nums; font-weight: 600; }
         input[type="range"] {
             width: 100%; height: 6px; -webkit-appearance: none; appearance: none;
@@ -66,14 +55,21 @@
         }
         input[type="range"]::-webkit-slider-thumb {
             -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%;
-            background: #4CAF50; cursor: pointer;
+            background: #4CAF50; cursor: pointer; border: none;
         }
         input[type="range"]::-moz-range-thumb {
             width: 16px; height: 16px; border-radius: 50%; background: #4CAF50; cursor: pointer; border: none;
         }
-        .buttons { display: flex; gap: 8px; margin-top: 6px; }
+        select, .select-row {
+            width: 100%; font: inherit; font-size: 12px; color: #e6e9f0;
+            background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.22);
+            border-radius: 8px; padding: 6px 8px; outline: none; cursor: pointer;
+        }
+        .select-label { font-size: 10px; letter-spacing: 0.8px; text-transform: uppercase; color: #8d98ad; margin-bottom: 4px; }
+
+        .buttons { display: flex; gap: 8px; margin-top: 4px; }
         button {
-            font: inherit; font-size: 13px; font-weight: 600; color: #0e1320;
+            font: inherit; font-size: 13px; font-weight: 700; color: #0e1320;
             background: #FCD34D; border: none; border-radius: 9px;
             padding: 10px 14px; cursor: pointer; transition: transform 0.06s ease, box-shadow 0.06s ease;
             flex: 1;
@@ -83,50 +79,84 @@
         button.ghost {
             background: rgba(255, 255, 255, 0.08); color: #e6e9f0;
             border: 1px solid rgba(255, 255, 255, 0.24); flex: 0 0 auto;
+            font-weight: 600;
         }
-        button.secondary { background: #4CAF50; color: #0b1610; }
-        .seg { display: flex; gap: 6px; margin-bottom: 10px; }
-        .seg button { flex: 1; padding: 8px 0; font-size: 12px; border-radius: 8px; background: rgba(255,255,255,0.08); color: #e6e9f0; border: 1px solid rgba(255,255,255,0.22); }
+        button.toggle { background: rgba(103, 232, 249, 0.15); color: #67E8F9; border: 1px solid rgba(103, 232, 249, 0.45); }
+        button.toggle.active { background: rgba(103, 232, 249, 0.28); box-shadow: 0 0 12px rgba(103, 232, 249, 0.35); }
+        .seg { display: flex; gap: 6px; margin-bottom: 6px; }
+        .seg button { flex: 1; padding: 7px 0; font-size: 11px; border-radius: 8px; background: rgba(255,255,255,0.08); color: #e6e9f0; border: 1px solid rgba(255,255,255,0.22); font-weight: 600; }
         .seg button.active { background: #FCD34D; color: #0e1320; border-color: #FCD34D; }
         .seg button.ghost { text-align: center; }
+        .toggle-row { display: flex; gap: 6px; margin-bottom: 8px; }
+        .toggle-row button { font-size: 11px; padding: 7px 0; border-radius: 8px; font-weight: 600; }
 
-        #telemetry {
-            bottom: 16px; left: 16px; width: 292px;
-            pointer-events: auto;
-        }
-        .telemetry-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
-        .tel-key { font-size: 10px; letter-spacing: 0.8px; color: #8d98ad; text-transform: uppercase; }
+        /* ---- Telemetry ---- */
+        #telemetry { bottom: 16px; left: 16px; width: 300px; pointer-events: auto; }
+        .telemetry-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 14px; }
+        .tel-key { font-size: 9px; letter-spacing: 0.8px; color: #8d98ad; text-transform: uppercase; }
         .tel-val { font-size: 14px; font-variant-numeric: tabular-nums; color: #e6e9f0; font-weight: 600; }
         .tel-val.small { font-size: 12px; color: #b6c1d4; font-weight: 500; }
 
-        #status-bar {
-            bottom: 16px; right: 16px; display: flex; gap: 8px; align-items: center;
-            pointer-events: none;
+        /* ---- Status bar ---- */
+        #status-bar { position: absolute; bottom: 16px; right: 16px; display: flex; gap: 10px; align-items: center; pointer-events: none; }
+        #fps {
+            position: static; background: rgba(10, 14, 24, 0.82); border: 1px solid rgba(255,255,255,0.16);
+            border-radius: 999px; padding: 6px 14px; color: #86EFAC; font-weight: 700; font-size: 13px;
+            backdrop-filter: blur(10px); box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
+            font-variant-numeric: tabular-nums; z-index: 2;
         }
-        #fps { font-variant-numeric: tabular-nums; color: #86EFAC; font-weight: 700; }
-        .hint { color: #8d98ad; font-size: 11px; max-width: 260px; text-align: right; line-height: 1.5; }
+        .hint { color: #8d98ad; font-size: 11px; max-width: 300px; text-align: right; line-height: 1.5; }
+        .kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 7px; font-size: 11px; font-weight: 600; background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.25); border-radius: 5px; color: #e6e9f0; }
 
+        /* ---- Damage report card ---- */
+        #report-card {
+            top: 76px; right: 16px; width: 352px;
+            max-height: calc(100vh - 96px);
+            display: flex; flex-direction: column;
+            pointer-events: auto;
+            transform: translateX(0); transition: transform 0.25s ease, opacity 0.25s ease;
+        }
+        #report-card.hidden { transform: translateX(calc(100% + 24px)); opacity: 0; pointer-events: none; }
+        #report-card h3 { margin-bottom: 6px; }
+        #report-summary { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+        .chip {
+            font-size: 10px; font-weight: 700; padding: 4px 8px; border-radius: 6px;
+            background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); color: #d4dae6;
+        }
+        .chip b { color: #FCD34D; }
+        #report-scroll { overflow-y: auto; flex: 1; min-height: 0; padding-right: 4px; }
+        #report-body { display: flex; gap: 10px; align-items: flex-start; }
+        #body-diagram { flex: 0 0 148px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; }
+        #body-diagram svg { display: block; width: 100%; height: auto; }
+        .bone-dot { stroke: #0e1320; stroke-width: 1.2; cursor: pointer; transition: opacity 0.15s; }
+        .bone-dot:hover, .bone-dot.selected { stroke: #fff; stroke-width: 2.2; }
+        #report-detail { flex: 1; min-width: 0; font-size: 11px; line-height: 1.55; color: #c8cfdd; }
+        #report-detail .empty { color: #8d98ad; font-style: italic; }
+        #report-detail h4 { font-size: 12px; color: #FCD34D; margin-bottom: 4px; }
+        #report-detail .row { display: flex; justify-content: space-between; gap: 6px; border-bottom: 1px dashed rgba(255,255,255,0.12); padding: 2px 0; }
+        #report-detail .row .k { color: #8d98ad; }
+        #report-detail .grade-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; margin-bottom: 4px; }
+        #report-relaunch { margin-top: 10px; width: 100%; background: #4CAF50; color: #0b1610; border-radius: 9px; padding: 10px 14px; }
+
+        /* ---- Loading overlay ---- */
         #loading-overlay {
             position: fixed; inset: 0; background: rgba(6, 9, 16, 0.92);
             display: flex; flex-direction: column; align-items: center; justify-content: center;
             gap: 18px; z-index: 10; transition: opacity 0.3s ease;
         }
         #loading-overlay.hidden { opacity: 0; pointer-events: none; }
-        .spinner {
-            width: 44px; height: 44px; border-radius: 50%;
-            border: 4px solid rgba(252, 211, 77, 0.25);
-            border-top-color: #FCD34D;
-            animation: spin 0.9s linear infinite;
-        }
+        .spinner { width: 44px; height: 44px; border-radius: 50%; border: 4px solid rgba(252, 211, 77, 0.25); border-top-color: #FCD34D; animation: spin 0.9s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
         #loading-text { font-size: 15px; color: #e6e9f0; }
         #loading-error { color: #fca5a5; font-size: 13px; max-width: 30rem; text-align: center; line-height: 1.5; }
 
-        .kbd {
-            display: inline-block; min-width: 22px; text-align: center;
-            padding: 1px 7px; font-size: 11px; font-weight: 600;
-            background: rgba(255, 255, 255, 0.10); border: 1px solid rgba(255, 255, 255, 0.25);
-            border-radius: 5px; color: #e6e9f0;
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 4px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+
+        @media (max-width: 1100px) {
+            #report-card { width: 300px; right: 8px; }
+            #controls { width: 264px; }
         }
     </style>
 </head>
@@ -145,12 +175,26 @@
         <div id="controls" class="panel">
             <h3>Launcher</h3>
             <div class="control-group">
+                <div class="select-label">Arena</div>
+                <select id="world-select" aria-label="Arena preset">
+                    <option value="mega_staircase">Mega Staircase &amp; Ramp Canyon</option>
+                    <option value="wall_gauntlet">Breakable Wall &amp; Crate Gauntlet</option>
+                    <option value="pendulum_gauntlet">Pendulum &amp; Sweeper Gauntlet</option>
+                </select>
+            </div>
+            <div class="control-group">
+                <div class="select-label">Character</div>
+                <select id="character-select" aria-label="Character">
+                    <option value="basic">Basic (capsule)</option>
+                </select>
+            </div>
+            <div class="control-group">
                 <div class="control-head"><label for="slider-pitch">Pitch</label><span id="val-pitch" class="val">45°</span></div>
-                <input type="range" id="slider-pitch" min="10" max="80" step="1" value="45" aria-label="Pitch angle in degrees">
+                <input type="range" id="slider-pitch" min="10" max="85" step="1" value="45" aria-label="Pitch angle in degrees">
             </div>
             <div class="control-group">
                 <div class="control-head"><label for="slider-yaw">Yaw</label><span id="val-yaw" class="val">0°</span></div>
-                <input type="range" id="slider-yaw" min="-45" max="45" step="1" value="0" aria-label="Yaw angle in degrees">
+                <input type="range" id="slider-yaw" min="-75" max="75" step="1" value="0" aria-label="Yaw angle in degrees">
             </div>
             <div class="control-group">
                 <div class="control-head"><label for="slider-power">Power</label><span id="val-power" class="val">18 m/s</span></div>
@@ -164,12 +208,18 @@
                 <button id="launch-btn" type="button">Launch</button>
                 <button id="reset-btn" class="ghost" type="button">Reset</button>
             </div>
-            <div class="seg" style="margin-top: 10px;" role="group" aria-label="Simulation speed">
+            <div class="seg" role="group" aria-label="Simulation speed">
                 <button id="speed-25" class="ghost" type="button" data-speed="0.25" aria-label="Slow motion">0.25x</button>
+                <button id="speed-50" class="ghost" type="button" data-speed="0.5" aria-label="Half speed">0.5x</button>
                 <button id="speed-100" class="active" type="button" data-speed="1.0" aria-label="Full speed">1.0x</button>
-                <button id="pause-btn" class="ghost" type="button" aria-label="Pause or resume">Pause</button>
+                <button id="speed-200" class="ghost" type="button" data-speed="2.0" aria-label="Double speed">2.0x</button>
             </div>
-            <button id="reset-cam-btn" class="ghost" type="button" style="width:100%; text-align:center;"><span class="kbd">R</span>&nbsp;Reset Camera</button>
+            <div class="buttons">
+                <button id="pause-btn" class="ghost" type="button">Pause</button>
+                <button id="report-btn" class="toggle" type="button" aria-pressed="false">Report Card</button>
+                <button id="xray-btn" class="toggle" type="button" aria-pressed="false">X-Ray</button>
+            </div>
+            <button id="reset-cam-btn" class="ghost" type="button" style="width:100%; text-align:center; font-size:12px;"><span class="kbd">R</span>&nbsp;Reset Camera</button>
         </div>
 
         <div id="telemetry" class="panel">
@@ -184,9 +234,23 @@
             </div>
         </div>
 
+        <div id="report-card" class="panel hidden">
+            <h3>Post-Launch Damage Report</h3>
+            <div id="report-summary"></div>
+            <div id="report-scroll">
+                <div id="report-body">
+                    <div id="body-diagram">
+                        <svg id="body-diagram-svg" viewBox="0 0 200 400" aria-label="Anatomical bone diagram"></svg>
+                    </div>
+                    <div id="report-detail"><div class="empty">Hover or click a bone…</div></div>
+                </div>
+            </div>
+            <button id="report-relaunch" type="button">Relaunch</button>
+        </div>
+
         <div id="status-bar">
-            <div class="hint">Drag to orbit · Scroll to zoom · Drag with right mouse to pan<br><span class="kbd">R</span> Reset camera · <span class="kbd">Space</span> Launch</div>
-            <div id="fps" class="panel">— FPS</div>
+            <div class="hint">Drag to orbit · Scroll to zoom · Right-drag to pan<br><span class="kbd">Space</span> Launch · <span class="kbd">R</span> Reset camera · <span class="kbd">X</span> X-Ray</div>
+            <div id="fps">— FPS</div>
         </div>
 
         <div id="loading-overlay">

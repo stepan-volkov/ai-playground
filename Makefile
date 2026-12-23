@@ -21,9 +21,9 @@ test:
 	@selector="$(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))"; \
 	echo "Running tests (selector: $${selector:-all})"; \
 	case "$$selector" in \
-		"") SOLAR_LIGHT_TEST=1 python3 -m pytest tests/ --ignore=tests/end_to_end/ -v ;; \
-		"solar-system") SOLAR_LIGHT_TEST=1 python3 -m pytest tests/solar_system/ -v ;; \
-		"ragdoll") SOLAR_LIGHT_TEST=1 python3 -m pytest tests/ragdoll/ -v ;; \
+		"") python3 scripts/run_tests.py all ;; \
+		"solar-system") python3 scripts/run_tests.py solar-system ;; \
+		"ragdoll") python3 scripts/run_tests.py ragdoll ;; \
 		"end-to-end") python3 -m pytest tests/end_to_end/ -v ;; \
 		"end-to-end solar-system") python3 -m pytest tests/end_to_end/solar_system/ -v ;; \
 		*) echo "Unknown test selector: '$$selector'"; \
@@ -34,11 +34,11 @@ test:
 # Direct per-simulation test targets (no multi-goal trickery).
 test-ragdoll:
 	@echo "Running ragdoll tests"
-	SOLAR_LIGHT_TEST=1 python3 -m pytest tests/ragdoll/ -v
+	python3 scripts/run_tests.py ragdoll
 
 test-solar-system:
 	@echo "Running solar-system tests"
-	SOLAR_LIGHT_TEST=1 python3 -m pytest tests/solar_system/ -v
+	python3 scripts/run_tests.py solar-system
 
 # Install dependencies
 install:

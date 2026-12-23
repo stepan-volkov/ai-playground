@@ -1,106 +1,105 @@
-"""3D ragdoll physics engine (V3a).
+"""V3b 3D ragdoll physics: props, spinners, sweepers, debris, trauma.
 
-Pipeline per 120 Hz tick:
-  1. integrate (gravity + drag, explicit velocities)
-  2. bone-length + joint-angle constraint relaxation (positional)
-  3. capsule-vs-box collision against the .glb-extracted colliders:
-       - positional push-out (never injects upward velocity)
-       - velocity rebound derived from the post-correction state, with a
-         low restitution cap and a resting-contact threshold
-  4. soft-tissue / contact damping
-  5. bookkeeping (telemetry, settle detection, distance, height)
+Fixed-timestep solver (PHYSICS_DT = 1/90s). The physics owns:
 
-Velocities are explicit per node (tuple `v`); the only implicit bookkeeping
-in the capsule collision is that positional correction happens first and the
-velocity is re-derived from the post-correction state.
+- Static collider boxes (ground/launcher/stairs/ramps/pillars/hurdles/
+  bounce pads/beams/platforms), rotated about the world X axis.
+- Dynamic props: breakable walls (glass/brick), stackable crates/barrels.
+- Spinners (pendulum hammers): bar swinging in the X-Y plane about a
+  pivot, rotating about the world Z axis.
+- Sweepers: low bars oscillating laterally in X.
+- Debris shards spawned when a breakable wall shatters.
+- Trauma: directional force distribution onto the 60-bone anatomical
+  skeleton, with per-bone records, grades and cause attribution.
 
-See models.py for anatomical constants and assets.py for the .glb collider
-extraction.
+The ragdoll keeps V3a's implicit-velocity PBD-style solver (bone relaxation,
+joint-angle limits, low-restitution impact physics).
 """
 
 import math
+import random
 
-from simulations.ragdoll.backend.assets import load_colliders, load_manifest
-from simulations.ragdoll.backend import models
 from simulations.ragdoll.backend.models import (
-    BONES,
-    CONTACT_FLEXION_DAMPING,
-    BONE_COMPLIANCE,
-    DEFAULT_PRESET,
     DRAG_COEFFICIENT,
     GRAVITY,
-    JOINT_ANGLE_LIMITS,
     GROUND_FRICTION,
     GROUND_REST_EPSILON,
     GROUND_RESTITUTION,
     LAUNCHER_FRICTION,
     LAUNCHER_RESTITUTION,
+    PHYSICS_DT,
+    RAMP_FRICTION,
+    RAMP_RESTITUTION,
+    REST_VELOCITY_THRESHOLD,
     MAX_RESTITUTION,
+    SOFT_TISSUE_DAMPING,
+    CONTACT_FLEXION_DAMPING,
+    BONE_COMPLIANCE,
+    JOINT_ANGLE_LIMITS,
     NODE_RADII,
+    NODE_MASSES,
+    DEFAULT_PRESET,
     PRESET_ANGLE_MAX_DEG,
     PRESET_ANGLE_MIN_DEG,
+    PRESET_YAW_MAX_DEG,
+    PRESET_YAW_MIN_DEG,
     PRESET_POWER_MAX_MPS,
     PRESET_POWER_MIN_MPS,
     PRESET_SPIN_MAX_RADS,
     PRESET_SPIN_MIN_RADS,
-    PRESET_YAW_MAX_DEG,
-    PRESET_YAW_MIN_DEG,
-    RAMP_FRICTION,
-    RAMP_RESTITUTION,
-    PHYSICS_DT,
-    REST_VELOCITY_THRESHOLD,
-    SOFT_TISSUE_DAMPING,
     spawn_positions,
+    LAUNCHER_TOP_Y,
 )
+from simulations.ragdoll.backend.bones import (
+    ANATOMICAL_BONES,
+    BONE_BY_NAME,
+    NODE_BONE_MAP,
+    JOINT_BONE_MAP,
+    grade_for,
+    GRADE_LABELS,
+)
+from simulations.ragdoll.backend.world import WorldCollider, get_world
+from simulations.ragdoll.backend.assets import load_world_manifest
 
+# Impact & stress tuning.
+IMPACT_THRESHOLD = 1.0          # m/s; below this an impact is not recorded
+WALL_BREAK_IMPLUSE = 22.0       # cumulative impulse (N·s) to shatter a wall
+WALL_BREAK_PEAK = 7.0           # single-hit speed to shatter a wall
+CRATE_TOPPLING_IMPLUSE = 6.0    # lateral impulse that starts a crate tumble
+DEBRIS_MAX = 64
+PROP_DAMPING = 2.2              # air damping for props
+PROP_GROUND_RESTITUTION = 0.08
+PICK_UP_RANDOM = None           # deterministic seed hook (tests)
 
-class RagdollNode:
-    """A single capsule-node (anatomical segment).
+IMPACT_CAUSES = {
+    "ground": "Ground Impact",
+    "ramp": "Angled Ramp",
+    "stair": "Staircase",
+    "pillar": "Pillar",
+    "hurdle": "Low Hurdle",
+    "beam": "Overhead Crossbeam",
+    "platform": "Elevated Platform",
+    "bounce": "Bounce Pad",
+    "launcher": "Launcher",
+    "spinner": "Pendulum Beam",
+    "sweep": "Low Sweeper Bar",
+    "wall": "Glass Wall",
+    "crate": "Support Crate",
+    "barrel": "Support Barrel",
+    "debris": "Debris Shard",
+}
 
-    Velocities are implicit: px,py,pz stores the position at the start of the
-    current substep, so velocity is (current - previous) / dt. Positional
-    corrections (bones, angles, push-out) are re-anchored so their displacement
-    never re-materializes as velocity.
-    """
-
-    __slots__ = (
-        "name",
-        "x",
-        "y",
-        "z",
-        "px",
-        "py",
-        "pz",
-        "r",
-        "mass",
-        "_in_contact",
-        "_in_contact_surface",
-    )
-
-    def __init__(self, name, position, radius, mass):
-        self.name = name
-        self.x, self.y, self.z = position
-        self.px, self.py, self.pz = position
-        self.r = radius
-        self.mass = mass
-        self._in_contact = False
-        self._in_contact_surface = None
-
-    def position(self):
-        return (self.x, self.y, self.z)
-
-    def velocity(self, dt):
-        return (
-            (self.x - self.px) / dt,
-            (self.y - self.py) / dt,
-            (self.z - self.pz) / dt,
-        )
-
-    def set_velocity(self, velocity, dt):
-        """Inject `velocity` via implicit previous-position bookkeeping."""
-        self.px = self.x - velocity[0] * dt
-        self.py = self.y - velocity[1] * dt
-        self.pz = self.z - velocity[2] * dt
+# physics -> display name for worlds markers (not collidable).
+_ZONE_OF_NODE = {
+    "head": "Head", "neck": "Neck",
+    "upper_chest": "Torso", "mid_torso": "Torso", "pelvis": "Torso",
+    "shoulder_l": "Left Arm", "upper_arm_l": "Left Arm", "forearm_l": "Left Arm",
+    "hand_l": "Left Arm",
+    "shoulder_r": "Right Arm", "upper_arm_r": "Right Arm", "forearm_r": "Right Arm",
+    "hand_r": "Right Arm",
+    "thigh_l": "Left Leg", "shin_l": "Left Leg", "foot_l": "Left Leg",
+    "thigh_r": "Right Leg", "shin_r": "Right Leg", "foot_r": "Right Leg",
+}
 
 
 def _dot(a, b):
@@ -127,17 +126,11 @@ def _normalize(v):
 
 
 def _rotation_from_up_to(direction):
-    """Quaternion (qx, qy, qz, qw) rotating (0, 1, 0) onto `direction`.
-
-    Shortest-arc quaternion with degenerate fallbacks for the nearly
-    anti-parallel case.
-    """
     d = _normalize(direction)
     ay = d[1]
     if ay >= 1.0 - 1e-8:
         return (0.0, 0.0, 0.0, 1.0)
     if ay <= -1.0 + 1e-8:
-        # 180 degrees about any horizontal axis (always perpendicular).
         return (1.0, 0.0, 0.0, 0.0)
     axis_len_sq = d[2] * d[2] + d[0] * d[0]
     if axis_len_sq < 1e-12:
@@ -148,14 +141,31 @@ def _rotation_from_up_to(direction):
     return (d[2] / axis_len * v, 0.0, -d[0] / axis_len * v, w)
 
 
+def _rotate_vector_x(v, angle):
+    c = math.cos(angle)
+    s = math.sin(angle)
+    x, y, z = v
+    return (x, c * y - s * z, s * y + c * z)
+
+
+def _rotate_vector_z(v, angle):
+    c = math.cos(angle)
+    s = math.sin(angle)
+    x, y, z = v
+    return (c * x - s * y, s * x + c * y, z)
+
+
 def clamp_preset(preset):
     """Validate and clamp a preset: pitch, yaw, power, spin."""
     source = dict(DEFAULT_PRESET)
     source.update(preset or {})
-    angle_deg = float(source.get("angle_deg", DEFAULT_PRESET["angle_deg"]))
-    yaw_deg = float(source.get("yaw_deg", DEFAULT_PRESET["yaw_deg"]))
-    power_mps = float(source.get("power_mps", DEFAULT_PRESET["power_mps"]))
-    spin_rads = float(source.get("spin_rads", DEFAULT_PRESET["spin_rads"]))
+    try:
+        angle_deg = float(source.get("angle_deg", DEFAULT_PRESET["angle_deg"]))
+        yaw_deg = float(source.get("yaw_deg", DEFAULT_PRESET["yaw_deg"]))
+        power_mps = float(source.get("power_mps", DEFAULT_PRESET["power_mps"]))
+        spin_rads = float(source.get("spin_rads", DEFAULT_PRESET["spin_rads"]))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid preset value: {exc}") from exc
     angle_deg = min(PRESET_ANGLE_MAX_DEG, max(PRESET_ANGLE_MIN_DEG, angle_deg))
     yaw_deg = min(PRESET_YAW_MAX_DEG, max(PRESET_YAW_MIN_DEG, yaw_deg))
     power_mps = min(PRESET_POWER_MAX_MPS, max(PRESET_POWER_MIN_MPS, power_mps))
@@ -168,50 +178,308 @@ def clamp_preset(preset):
     }
 
 
+class RagdollNode:
+    __slots__ = ("name", "x", "y", "z", "r", "mass", "px", "py", "pz",
+                 "_in_contact", "_in_contact_surface")
+
+    def __init__(self, name, pos, radius, mass):
+        self.name = name
+        self.x, self.y, self.z = pos
+        self.r = radius
+        self.mass = mass
+        self.px = self.py = self.pz = 0.0
+        self._in_contact = False
+        self._in_contact_surface = None
+
+    def velocity(self, dt):
+        return (self.px / dt, self.py / dt, self.pz / dt)
+
+    def set_velocity(self, v, dt):
+        self.px = v[0] * dt
+        self.py = v[1] * dt
+        self.pz = v[2] * dt
+
+
+def _bone_label(name):
+    entry = BONE_BY_NAME.get(name)
+    return entry["label"] if entry else name
+
+
+# ----------------------------------------------------------------------
+# Dynamic props and debris
+# ----------------------------------------------------------------------
+
+class Prop:
+    """Dynamic prop: crate/barrel/wall (breakable)."""
+
+    def __init__(self, spec, scale=1.0):
+        self.name = spec.get("name", "prop")
+        self.kind = spec.get("type") or spec.get("kind", "crate")
+        self.kind = self.kind.lower()
+        self.sub_kind = spec.get("kind") or self.kind
+        self._color = spec.get("color")
+        self.center = [float(c) * scale for c in spec["center"]]
+        self.size = [float(s) * scale for s in spec["size"]]
+        self.mass = max(0.5, _prop_volume(self.size) * _PROP_DENSITY[self.kind])
+        self.vx = 0.0
+        self.vy = 0.0
+        self.vz = 0.0
+        self.omega_x = 0.0
+        self.omega_z = 0.0
+        self.angle_x = 0.0
+        self.angle_z = 0.0
+        self.integrity = (float(spec.get("integrity", WALL_BREAK_IMPLUSE)) if self.kind == "wall" else None)
+        self.shattered = False
+        self.impact_total = 0.0
+        self.impact_peak = 0.0
+        self.hits = 0
+        self.settled = False
+        self._settle_ticks = 0
+        self.color = self._color or _PROP_COLORS.get(self.kind, (0.6, 0.5, 0.35))
+
+    def half_extents(self):
+        return (self.size[0] * 0.5, self.size[1] * 0.5, self.size[2] * 0.5)
+
+    def bottom(self):
+        return self.center[1] - self.size[1] * 0.5
+
+    def top(self):
+        return self.center[1] + self.size[1] * 0.5
+
+    def is_alive(self):
+        return not self.shattered
+
+
+_PROP_DENSITY = {
+    "wall": 40.0,
+    "crate": 18.0,
+    "barrel": 16.0,
+}
+_PROP_COLORS = {
+    "wall": (0.58, 0.76, 0.93),
+    "crate": (0.62, 0.45, 0.22),
+    "barrel": (0.42, 0.48, 0.55),
+}
+
+
+def _prop_volume(size):
+    return max(0.0, size[0] * size[1] * size[2])
+
+
+def _debris_from_wall(wall, impact_direction, rng):
+    """Spawn 3D debris shards from a shattered wall; momentum-conserving."""
+    cx, cy, cz = wall.center
+    sx, sy, sz = wall.size
+    nx = rng.uniform(0.4, 1.0)
+    direction = _normalize((impact_direction[0], abs(impact_direction[1]) + 0.55, impact_direction[2]))
+    speed = 2.2 + 3.2 * nx
+    shards = []
+    palette = wall.color if wall.color else (0.58, 0.76, 0.93)
+    count = 6
+    for i in range(count):
+        lx = rng.uniform(-sx * 0.5, sx * 0.5)
+        ly = rng.uniform(-sy * 0.5, sy * 0.5)
+        lz = rng.uniform(-sz * 0.5, sz * 0.5)
+        size = (sx * rng.uniform(0.16, 0.30), sy * rng.uniform(0.10, 0.26), sz * rng.uniform(0.22, 0.44))
+        vel = (
+            direction[0] * speed * rng.uniform(0.4, 1.0) + rng.uniform(-0.8, 0.8),
+            direction[1] * speed * rng.uniform(0.55, 1.05) + rng.uniform(0.3, 1.4),
+            direction[2] * speed * rng.uniform(0.4, 1.0) + rng.uniform(-0.8, 0.8),
+        )
+        shard = Debris(
+            f"debris_{i}",
+            (cx + lx, cy + ly, cz + lz),
+            size,
+            vel,
+            (rng.uniform(-4.0, 4.0), rng.uniform(-4.0, 4.0)),
+            palette,
+            rng.uniform(0.10, 0.18),
+        )
+        shards.append(shard)
+    return shards
+
+
+class Debris:
+    """A single shattered shard with gravity and ground rest."""
+
+    def __init__(self, name, pos, size, velocity, omega, color, mass=0.15):
+        self.name = name
+        self.x, self.y, self.z = pos
+        self.size = list(size)
+        self.vx, self.vy, self.vz = velocity
+        self.omega_x, self.omega_z = omega
+        self.angle_x = 0.0
+        self.angle_z = 0.0
+        self.color = color
+        self.mass = mass
+        self.settled = False
+        self._settle_ticks = 0
+
+    def half_extents(self):
+        return (self.size[0] * 0.5, self.size[1] * 0.5, self.size[2] * 0.5)
+
+    def bottom(self):
+        return self.y - self.size[1] * 0.5
+
+    def is_alive(self):
+        return True
+
+
+# ----------------------------------------------------------------------
+# Trauma & damage bookkeeping
+# ----------------------------------------------------------------------
+
+# Axis of the limb used for axial/lateral stress estimates.
+
+
+def _spine_axis(physics):
+    """Direction from pelvis to head (the torso axis)."""
+    pelvis = physics.nodes.get("pelvis")
+    head = physics.nodes.get("head")
+    if pelvis is None or head is None:
+        return (0.0, 1.0, 0.0)
+    d = (head.x - pelvis.x, head.y - pelvis.y, head.z - pelvis.z)
+    norm = _normalize(d)
+    return norm if _length(norm) > 0.0 else (0.0, 1.0, 0.0)
+
+
+def _segment_axis(physics, parent_name, child_name, fallback=(0.0, 1.0, 0.0)):
+    p = physics.nodes.get(parent_name)
+    c = physics.nodes.get(child_name)
+    if p is None or c is None:
+        return fallback
+    return _normalize((c.x - p.x, c.y - p.y, c.z - p.z))
+
+
+def _bone_axis(physics, bone):
+    """Direction along the bone used for axial stress estimation."""
+    macro = bone["macro_limb"]
+    if bone["group"] in ("spine", "thorax", "pelvis", "head"):
+        return _spine_axis(physics)
+    seg = _PHYSICS_BONE_SEGMENTS.get(macro)
+    if seg is None:
+        return (0.0, 1.0, 0.0)
+    return _segment_axis(physics, seg[0], seg[1])
+
+
+# Physics node segment for the macro driver (the segment that parented it).
+_PHYSICS_BONE_SEGMENTS = {
+    "head": ("neck", "head"),
+    "neck": ("upper_chest", "neck"),
+    "upper_chest": ("mid_torso", "upper_chest"),
+    "mid_torso": ("pelvis", "mid_torso"),
+    "pelvis": ("mid_torso", "pelvis"),
+    "shoulder_l": ("upper_chest", "shoulder_l"),
+    "shoulder_r": ("upper_chest", "shoulder_r"),
+    "upper_arm_l": ("shoulder_l", "upper_arm_l"),
+    "upper_arm_r": ("shoulder_r", "upper_arm_r"),
+    "forearm_l": ("upper_arm_l", "forearm_l"),
+    "forearm_r": ("upper_arm_r", "forearm_r"),
+    "hand_l": ("forearm_l", "hand_l"),
+    "hand_r": ("forearm_r", "hand_r"),
+    "thigh_l": ("pelvis", "thigh_l"),
+    "thigh_r": ("pelvis", "thigh_r"),
+    "shin_l": ("thigh_l", "shin_l"),
+    "shin_r": ("thigh_r", "shin_r"),
+    "foot_l": ("shin_l", "foot_l"),
+    "foot_r": ("shin_r", "foot_r"),
+}
+
+
+def _bone_lateral_axis(physics, bone):
+    """World-space lateral (side) direction for a bone, used for side matching."""
+    seg_dir = _bone_axis(physics, bone)
+    perp = _cross(seg_dir, (0.0, 0.0, 1.0))
+    if _length(perp) < 1e-6:
+        perp = (1.0, 0.0, 0.0)
+    perp = _normalize(perp)
+    return perp
+
+
+def _init_bone_record():
+    return {
+        "peak_g": 0.0,
+        "impulse_ns": 0.0,
+        "impact_cause": None,
+        "timestamp": None,
+        "dislocated": False,
+        "grade": "intact",
+        "joint_torture": 0.0,
+    }
+
+
+# ----------------------------------------------------------------------
+# Physics engine
+# ----------------------------------------------------------------------
+
 class Physics:
-    """3D ragdoll physics: spawn, launch, integrate, constrain, collide."""
+    """3D ragdoll physics: spawn, launch, integrate, collide, trauma."""
 
     DEFAULT_DT = PHYSICS_DT
 
-    def __init__(self, assets_dir=None):
-        self.colliders = load_colliders(assets_dir)
-        self.manifest = load_manifest(assets_dir)
-        self.ground = next(
-            (c for c in self.colliders if c["role"] == "ground"), None
-        )
-        self.launcher = next(
-            (c for c in self.colliders if c["role"] == "launcher"), None
-        )
-        self.ramp = next(
-            (c for c in self.colliders if c["role"] == "ramp"), None
-        )
+    def __init__(self, world_id=None, assets_dir=None, character_id="basic"):
+        world_id = world_id or "mega_staircase"
+        self.world_id = world_id
+        self.character_id = character_id
+        self.world = self._load_world(world_id, assets_dir)
+        self.static_colliders = list(self.world.static_colliders)
+        self.spinners = list(self.world.spinners)
+        self.sweepers = list(self.world.sweepers)
+        self.ground = self.world.ground
+        self.launcher = self.world.launcher
+        self.props = [Prop(spec, self.world.scale) for spec in self.world.props]
+        self.debris = []
         self.preset = clamp_preset(DEFAULT_PRESET)
+        self._rng = random.Random(147)
+        self._trauma = {name: _init_bone_record() for name in BONE_BY_NAME}
+        self._compliance = {}          # joint/side -> compliance scale
         self.reset()
 
-    # ------------------------------------------------------------------
-    # state
-    # ------------------------------------------------------------------
+    # -- world loading ---------------------------------------------------
+
+    def _load_world(self, world_id, assets_dir):
+        from simulations.ragdoll.backend.world import manifest_for
+        manifest = load_world_manifest(world_id, assets_dir)
+        if manifest is None:
+            manifest = manifest_for(world_id)
+        try:
+            return WorldCollider.from_manifest(manifest)
+        except KeyError as exc:
+            raise ValueError(str(exc)) from exc
+
+    # -- lifecycle -------------------------------------------------------
 
     def reset(self):
         positions = spawn_positions()
         self.nodes = {}
         for name, pos in positions.items():
-            self.nodes[name] = RagdollNode(
-                name, pos, NODE_RADII[name], models.NODE_MASSES[name]
-            )
+            self.nodes[name] = RagdollNode(name, pos, NODE_RADII[name], NODE_MASSES[name])
+        self.props = [
+            Prop(spec, self.world.scale) for spec in self.world.props
+        ]
+        self.debris = []
+        self._trauma = {name: _init_bone_record() for name in BONE_BY_NAME}
+        self._compliance = {}
         self.paused_before_launch = False
         self.launched = False
         self.settled = False
         self.settle_timer = 0.0
         self.steps = 0
+        self.elapsed = 0.0
         self.max_height = 0.0
         self.max_impact_speed = 0.0
         self.distance_from_start = 0.0
         self.ground_hits = 0
         self.ramp_hits = 0
         self.launcher_hits = 0
-        self._damage_events = []
+        self.obstacle_hits = 0
         self._initial_cm = self.center_of_mass()
+        self._prev_limb_quats = None
+        self._ang_vel = {}
+        self._trauma_cause_order = []
+        self._impact_count = 0
+        self._total_impact_speed = 0.0
+        self._zone_hits = {}
 
     def set_preset(self, preset):
         self.preset = clamp_preset(preset)
@@ -251,13 +519,13 @@ class Physics:
                 ),
                 PHYSICS_DT,
             )
-        self._damage_events = []
         self.max_impact_speed = 0.0
         self.distance_from_start = 0.0
         self.max_height = 0.0
         self.ground_hits = 0
         self.ramp_hits = 0
         self.launcher_hits = 0
+        self.obstacle_hits = 0
         self.settled = False
         self.settle_timer = 0.0
         return True
@@ -270,9 +538,7 @@ class Physics:
         self.paused_before_launch = bool(paused)
         return self.paused_before_launch
 
-    # ------------------------------------------------------------------
-    # helpers
-    # ------------------------------------------------------------------
+    # -- helpers ---------------------------------------------------------
 
     def center_of_mass(self):
         total_mass = 0.0
@@ -285,15 +551,6 @@ class Physics:
         if total_mass <= 0.0:
             return (0.0, 0.0, 0.0)
         return (cx / total_mass, cy / total_mass, cz / total_mass)
-
-    def kinetic_energy(self):
-        total = 0.0
-        for node in self.nodes.values():
-            v = node.velocity(PHYSICS_DT)
-            total += (
-                0.5 * node.mass * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-            )
-        return total
 
     def cm_velocity(self):
         total_mass = 0.0
@@ -308,28 +565,24 @@ class Physics:
             return (0.0, 0.0, 0.0)
         return (vx / total_mass, vy / total_mass, vz / total_mass)
 
-    def segment_directions(self):
-        head = self.nodes.get("head")
-        pelvis = self.nodes.get("pelvis")
-        if head is None or pelvis is None:
-            return (0.0, 0.0, 0.0)
-        return (head.x - pelvis.x, head.y - pelvis.y, head.z - pelvis.z)
+    def kinetic_energy(self):
+        total = 0.0
+        for node in self.nodes.values():
+            v = node.velocity(PHYSICS_DT)
+            total += 0.5 * node.mass * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+        return total
 
     def all_node_positions(self):
-        return {
-            name: (node.x, node.y, node.z) for name, node in self.nodes.items()
-        }
+        return {name: (node.x, node.y, node.z) for name, node in self.nodes.items()}
 
     def all_velocities(self):
-        return {
-            name: node.velocity(PHYSICS_DT)
-            for name, node in self.nodes.items()
-        }
+        return {name: node.velocity(PHYSICS_DT) for name, node in self.nodes.items()}
 
     def bone_lengths(self):
+        from simulations.ragdoll.backend.models import BONES as _BONES
         max_len = 0.0
         min_len = 1e18
-        for parent, child, length in BONES:
+        for parent, child, length in _BONES:
             p = self.nodes.get(parent)
             c = self.nodes.get(child)
             if p is None or c is None:
@@ -341,56 +594,235 @@ class Physics:
             min_len = 0.0
         return (min_len, max_len)
 
+    def segment_directions(self):
+        head = self.nodes.get("head")
+        pelvis = self.nodes.get("pelvis")
+        if head is None or pelvis is None:
+            return (0.0, 0.0, 0.0)
+        return (head.x - pelvis.x, head.y - pelvis.y, head.z - pelvis.z)
+
     def limb_orientation(self, name):
-        """Quaternion (qx, qy, qz, qw) orienting the limb's local +Y along
-        the parent -> child direction."""
         node = self.nodes.get(name)
         if node is None:
             return (0.0, 0.0, 0.0, 1.0)
-        parent_name = self._parent_of(name)
+        from simulations.ragdoll.backend.models import BONES as _BONES
+        parent_name = None
+        for a, b, _len in _BONES:
+            if b == name:
+                parent_name = a
+                break
         parent = self.nodes.get(parent_name) if parent_name else None
         if parent is None:
             return (0.0, 0.0, 0.0, 1.0)
         direction = (node.x - parent.x, node.y - parent.y, node.z - parent.z)
         return _rotation_from_up_to(direction)
 
-    def _parent_of(self, name):
-        for parent, child, _ in BONES:
-            if child == name:
-                return parent
-        return None
+    def _clear_contact_flags(self):
+        for node in self.nodes.values():
+            node._in_contact = False
+            node._in_contact_surface = None
 
-    # ------------------------------------------------------------------
-    # physics step
-    # ------------------------------------------------------------------
+    # -- trauma API ------------------------------------------------------
+
+    def _record_impact_damage(self, node, collider_role, impact, world_normal, sub_kind=None, dt=None):
+        """Distribute an impact onto the child bones of `node`."""
+        if impact < IMPACT_THRESHOLD:
+            return
+        zone = _ZONE_OF_NODE.get(node.name, "Other")
+        info = self._zone_hits.get(zone)
+        if info is None:
+            info = {"hits": 0, "impact_speed": 0.0, "peak_impact": 0.0}
+            self._zone_hits[zone] = info
+        info["hits"] += 1
+        info["impact_speed"] += impact
+        info["peak_impact"] = max(info["peak_impact"], impact)
+        self._impact_count += 1
+        self._total_impact_speed += impact
+        child_bones = NODE_BONE_MAP.get(node.name, ())
+        if not child_bones:
+            return
+        impact_vec = _normalize(world_normal if world_normal else (0.0, -1.0, 0.0))
+        side_x = impact_vec[0] if impact_vec else 0.0
+        axy = abs(impact_vec[1])
+        spine_axis = _spine_axis(self)
+        axial_alignment = abs(_dot(spine_axis, impact_vec))
+        cause_label = self._cause_label(collider_role, sub_kind)
+
+        for bone_name in child_bones:
+            bone = BONE_BY_NAME.get(bone_name)
+            if bone is None:
+                continue
+            record = self._trauma[bone_name]
+            lateral = bone["lateral"]
+            if lateral != 0:
+                bone_side_x = lateral  # left bones at -x, right at +x
+                # the surface sits opposite the push direction
+                side_match = max(0.0, -side_x * bone_side_x)
+                weight_side = 0.35 + 1.2 * side_match
+            else:
+                weight_side = 1.0
+            if bone["group"] in ("spine", "thorax", "pelvis"):
+                axial_factor = 1.0 + 1.2 * axial_alignment
+            else:
+                axial_factor = 1.0 + 0.6 * axy
+            # Anterior knee hit: impact arriving from the front (+z push back)
+            anterior_front = -impact_vec[2] if impact_vec else 0.0
+            front_bonus = 1.0
+            if bone_name.split("_")[0] in ("patella",) and anterior_front > 0.4:
+                front_bonus = 1.8
+            weight = weight_side * axial_factor * front_bonus
+            # G-force calibration: a ~12 m/s hit reads ~30-50 g (hairline/displaced).
+            peak_g = impact * 2.2 * weight
+            impulse = impact * node.mass * weight * 1.0
+            if peak_g >= record["peak_g"]:
+                # Keep the cause of the peak-G event so the report names the
+                # most consequential obstacle, not just the last contact.
+                record["impact_cause"] = cause_label
+                record["timestamp"] = self.elapsed
+            record["peak_g"] = max(record["peak_g"], peak_g)
+            record["impulse_ns"] += impulse
+
+    def _cause_label(self, role, detail=None):
+        """Human-readable cause for an impact on a given collider role."""
+        role = (role or "static").lower()
+        if role == "wall" and detail in ("brick",):
+            return "Brick Wall"
+        if role == "wall":
+            return "Glass Wall"
+        # crate/barrel: sub_kind is type
+        if role == "crate":
+            return "Crate"
+        if role == "barrel":
+            return "Barrel"
+        return IMPACT_CAUSES.get(role, "Impact").replace("Support ", "")
+
+    def _record_joint_distortion(self, joint_name, over_angle, target_angle, axis, dt):
+        """Record a dislocation event on the bones of a joint that was
+        clamped far past its limit."""
+        bones = JOINT_BONE_MAP.get(joint_name, ())
+        if not bones:
+            return
+        severity = min(1.0, max(0.0, over_angle - 0.30) / 0.70)
+        if severity <= 0.0:
+            return
+        for bone_name in bones:
+            record = self._trauma[bone_name]
+            record["dislocated"] = True
+            record["joint_torture"] = max(record["joint_torture"], over_angle)
+            peak_g = 22.0 * severity + 8.0
+            record["peak_g"] = max(record["peak_g"], peak_g)
+            record["impulse_ns"] += severity * 3.0
+            if record["impact_cause"] is None:
+                record["impact_cause"] = "Joint Torque"
+            if record["timestamp"] is None:
+                record["timestamp"] = self.elapsed
+
+    def _compliance_scale(self, joint_side):
+        """Joint compliance multiplier — grows as related bones fracture.
+
+        `joint_side` is e.g. 'thigh_l', 'upper_arm_l'.
+        """
+        factor = 1.0
+        for bone_name, record in self._trauma.items():
+            if record["grade"] in ("displaced", "comminuted"):
+                if self._bone_belongs_to(bone_name, joint_side):
+                    factor += 0.9
+            elif record["grade"] in ("hairline", "dislocated"):
+                if self._bone_belongs_to(bone_name, joint_side):
+                    factor += 0.35
+        return factor
+
+    def _bone_belongs_to(self, bone_name, joint_side):
+        # joint_side looks like 'thigh_l' / 'upper_arm_l' / 'neck' etc.
+        parts = joint_side.split("_", 1)
+        if len(parts) != 2:
+            # e.g. 'neck' — matches cervical bones
+            return bone_name.startswith("cervical_")
+        _joint, side = parts
+        if side not in ("l", "r"):
+            return False
+        key = f"_{side}"
+        if joint_side.startswith(("thigh", "shin")) and bone_name.split("_", 1)[0] in ("femur", "patella", "tibia", "fibula", "ankle"):
+            return bone_name.endswith(key)
+        if joint_side.startswith(("upper_arm", "forearm", "hand", "shoulder")) and bone_name.split("_", 1)[0] in ("humerus", "radius", "ulna", "wrist", "hand", "clavicle", "scapula"):
+            return bone_name.endswith(key)
+        return False
+
+    def _settled_grade_for_bone(self, record):
+        if record["dislocated"]:
+            return "dislocated"
+        if record["peak_g"] >= 70.0:
+            return "comminuted"
+        if record["peak_g"] >= 35.0:
+            return "displaced"
+        if record["peak_g"] >= 20.0:
+            return "hairline"
+        if record["peak_g"] >= 8.0:
+            return "contusion"
+        return "intact"
+
+    def damage_report(self):
+        """Structured per-bone damage report."""
+        per_zone = {
+            zone: dict(info) for zone, info in self._zone_hits.items()
+        }
+        bones = {}
+        for name, record in self._trauma.items():
+            bones[name] = {
+                "label": _bone_label(name),
+                "grade": self._settled_grade_for_bone(record),
+                "peak_g": record["peak_g"],
+                "impulse_ns": record["impulse_ns"],
+                "impact_cause": record["impact_cause"],
+                "timestamp": record["timestamp"],
+                "group": BONE_BY_NAME[name]["group"],
+                "dislocated": bool(record["dislocated"]),
+            }
+        return {
+            "hits": self._impact_count,
+            "total_impact_speed": self._total_impact_speed,
+            "peak_impact_speed": self.max_impact_speed,
+            "per_zone": per_zone,
+            "bones": bones,
+        }
+
+    # -- main step ─────────────────────────────────────────────────────
 
     def step(self):
-        """Advance the ragdoll one 120 Hz tick; return bookkeeping dict."""
+        """Advance the ragdoll one 90 Hz tick; return bookkeeping dict."""
         if self.paused_before_launch or not self.launched:
             self._clear_contact_flags()
+            return self.telemetry()
+
+        # A settled ragdoll is fully at rest: zero residual velocities so the
+        # body does not keep creeping along the floor (or micro-jitter) and
+        # the state stops oscillating under slow polling.
+        if self.settled:
+            for node in self.nodes.values():
+                node.set_velocity((0.0, 0.0, 0.0), PHYSICS_DT)
+            self.steps += 1
+            self.elapsed += PHYSICS_DT
+            self._clear_contact_flags()
+            self._step_world_props(PHYSICS_DT)
+            self.settle_timer = 60.0
             return self.telemetry()
 
         max_speed = 0.0
         for node in self.nodes.values():
             max_speed = max(max_speed, _length(node.velocity(PHYSICS_DT)))
-        # Sub-step so each tick moves a node at most ~5 cm.
         n_sub = 1
         if max_speed > 4.0:
             n_sub = min(12, int(math.ceil(max_speed * PHYSICS_DT / 0.05)))
         dt_sub = PHYSICS_DT / n_sub
 
-        # Re-base implicit velocities from the tick dt to the substep dt.
         for node in self.nodes.values():
             velocity = node.velocity(PHYSICS_DT)
             node.set_velocity(velocity, dt_sub)
 
         for _ in range(n_sub):
             self._integrate(dt_sub)
-            # Snapshot the pre-correction implicit velocity. Bone/angle
-            # relaxation moves nodes positionally; that displacement must not
-            # re-materialize as velocity (which would inject phantom energy).
             pre_correction_vel = {
-                n.name: n.velocity(dt_sub) for n in self.nodes.values()
+                node.name: node.velocity(dt_sub) for node in self.nodes.values()
             }
             for _ in range(8):
                 self._enforce_bones()
@@ -400,13 +832,16 @@ class Physics:
             self._apply_collisions(dt_sub)
             self._apply_contact_damping(dt_sub)
 
-        # Re-base for the next tick so implicit velocities are consistent.
         for node in self.nodes.values():
             velocity = node.velocity(dt_sub)
             node.set_velocity(velocity, PHYSICS_DT)
 
         self.steps += 1
+        self.elapsed += PHYSICS_DT
         self._clear_contact_flags()
+
+        # Dynamic props, walls, debris, spinners and sweepers.
+        self._step_world_props(PHYSICS_DT)
 
         cm = self.center_of_mass()
         initial = self._initial_cm
@@ -414,15 +849,11 @@ class Physics:
             self.distance_from_start = _length(
                 (cm[0] - initial[0], 0.0, cm[2] - initial[2])
             )
-        self.max_height = max(
-            self.max_height, max(node.y for node in self.nodes.values())
-        )
+        self.max_height = max(self.max_height, max(node.y for node in self.nodes.values()))
 
         max_speed_now = 0.0
         for node in self.nodes.values():
-            max_speed_now = max(
-                max_speed_now, _length(node.velocity(PHYSICS_DT))
-            )
+            max_speed_now = max(max_speed_now, _length(node.velocity(PHYSICS_DT)))
         if max_speed_now < 0.15:
             self.settle_timer += 1.0
         else:
@@ -430,12 +861,46 @@ class Physics:
         if self.settle_timer >= 60 and max_speed_now < 0.15:
             self.settled = True
 
+        self._update_angular_velocities()
+
         return self.telemetry()
 
-    def _clear_contact_flags(self):
-        for node in self.nodes.values():
-            node._in_contact = False
-            node._in_contact_surface = None
+    def limb_angular_velocities(self):
+        """Per-limb angular velocity (rad/s): {name: (wx, wy, wz)}."""
+        return self._ang_vel
+
+    def _update_angular_velocities(self):
+        quats = {}
+        for name in self.nodes:
+            quats[name] = self.limb_orientation(name)
+        delta = {}
+        if self._prev_limb_quats is not None:
+            dt = PHYSICS_DT
+            for name, q in quats.items():
+                pq = self._prev_limb_quats.get(name)
+                if pq is None:
+                    delta[name] = (0.0, 0.0, 0.0)
+                    continue
+                pqx, pqy, pqz, pqw = pq
+                qx, qy, qz, qw = q
+                # relative rotation conj(pq) x q
+                rx = pqw * qx - pqx * qw - (pqy * qz - pqz * qy)
+                ry = pqw * qy - pqy * qw - (pqz * qx - pqx * qz)
+                rz = pqw * qz - pqz * qw - (pqx * qy - pqy * qx)
+                wx = 2.0 * rx / dt
+                wy = 2.0 * ry / dt
+                wz = 2.0 * rz / dt
+                mag = (wx * wx + wy * wy + wz * wz) ** 0.5
+                if mag > 60.0:
+                    scale = 60.0 / mag
+                    wx *= scale
+                    wy *= scale
+                    wz *= scale
+                delta[name] = (wx, wy, wz)
+        self._ang_vel = delta
+        self._prev_limb_quats = quats
+
+    # -- step internals ────────────────────────────────────────────────
 
     def _integrate(self, dt):
         drag_factor = math.exp(-DRAG_COEFFICIENT * dt)
@@ -452,7 +917,8 @@ class Physics:
             node.set_velocity(v, dt)
 
     def _enforce_bones(self):
-        for parent_name, child_name, length in BONES:
+        from simulations.ragdoll.backend.models import BONES as _BONES
+        for parent_name, child_name, length in _BONES:
             p = self.nodes.get(parent_name)
             c = self.nodes.get(child_name)
             if p is None or c is None:
@@ -461,27 +927,35 @@ class Physics:
             current_len = _length(d)
             if current_len < 1e-9:
                 continue
+            # Fractured limbs are looser — increasing joint compliance.
+            joint_name = child_name if child_name in self.nodes else parent_name
+            compliance = BONE_COMPLIANCE * (1.0 + 0.55 * self._side_compliance(joint_name))
             error = (current_len - length) / current_len
             total_mass = p.mass + c.mass
             p_weight = c.mass / total_mass
             c_weight = p.mass / total_mass
-            p.x += d[0] * error * p_weight * BONE_COMPLIANCE
-            p.y += d[1] * error * p_weight * BONE_COMPLIANCE
-            p.z += d[2] * error * p_weight * BONE_COMPLIANCE
-            c.x -= d[0] * error * c_weight * BONE_COMPLIANCE
-            c.y -= d[1] * error * c_weight * BONE_COMPLIANCE
-            c.z -= d[2] * error * c_weight * BONE_COMPLIANCE
+            p.x += d[0] * error * p_weight * compliance
+            p.y += d[1] * error * p_weight * compliance
+            p.z += d[2] * error * p_weight * compliance
+            c.x -= d[0] * error * c_weight * compliance
+            c.y -= d[1] * error * c_weight * compliance
+            c.z -= d[2] * error * c_weight * compliance
+
+    def _side_compliance(self, node_name):
+        """Extra compliance from fractured bones on this limb."""
+        total = 0.0
+        for bone_name, record in self._trauma.items():
+            if record["grade"] in ("displaced", "comminuted"):
+                if self._bone_belongs_to(bone_name, node_name):
+                    total += 1.0
+            elif record["grade"] in ("hairline", "dislocated"):
+                if self._bone_belongs_to(bone_name, node_name):
+                    total += 0.5
+        return total
 
     def _enforce_angles(self):
-        """Clamp the angle between the parent edge (joint -> parent) and the
-        child edge (joint -> child) to [min_angle, max_angle]."""
-        for (
-            joint_name,
-            parent_name,
-            child_name,
-            min_angle,
-            max_angle,
-        ) in JOINT_ANGLE_LIMITS:
+        from simulations.ragdoll.backend.models import JOINT_ANGLE_LIMITS as _LIMITS
+        for (joint_name, parent_name, child_name, min_angle, max_angle) in _LIMITS:
             joint = self.nodes.get(joint_name)
             parent = self.nodes.get(parent_name)
             child = self.nodes.get(child_name)
@@ -500,6 +974,9 @@ class Physics:
             if min_angle <= angle <= max_angle:
                 continue
             target = min_angle if angle < min_angle else max_angle
+            # Record dislocation when the joint was driven hard past its limit.
+            over = abs(angle - target)
+            self._record_joint_distortion(joint_name, over, target, (u_p, u_c), None)
             perp = (
                 u_c[0] - cos_angle * u_p[0],
                 u_c[1] - cos_angle * u_p[1],
@@ -507,27 +984,15 @@ class Physics:
             )
             norm_perp = _length(perp)
             if norm_perp >= 1e-6:
-                perp = (
-                    perp[0] / norm_perp,
-                    perp[1] / norm_perp,
-                    perp[2] / norm_perp,
-                )
+                perp = (perp[0] / norm_perp, perp[1] / norm_perp, perp[2] / norm_perp)
                 side = 1.0 if _dot(perp, u_c) >= 0.0 else -1.0
             else:
-                # Child direction nearly parallel to the parent edge:
-                # pick a deterministic perpendicular axis.
-                reference = (
-                    (1.0, 0.0, 0.0) if abs(u_p[0]) < 0.9 else (0.0, 1.0, 0.0)
-                )
+                reference = (1.0, 0.0, 0.0) if abs(u_p[0]) < 0.9 else (0.0, 1.0, 0.0)
                 perp = _cross(reference, u_p)
                 norm_perp = _length(perp)
                 if norm_perp < 1e-6:
                     continue
-                perp = (
-                    perp[0] / norm_perp,
-                    perp[1] / norm_perp,
-                    perp[2] / norm_perp,
-                )
+                perp = (perp[0] / norm_perp, perp[1] / norm_perp, perp[2] / norm_perp)
                 side = 1.0
             new_dir = (
                 math.cos(target) * u_p[0] + side * math.sin(target) * perp[0],
@@ -542,100 +1007,97 @@ class Physics:
     def _apply_contact_damping(self, dt):
         for node in self.nodes.values():
             v = node.velocity(dt)
-            damp = (
-                CONTACT_FLEXION_DAMPING
-                if node._in_contact
-                else SOFT_TISSUE_DAMPING
-            )
+            damp = CONTACT_FLEXION_DAMPING if node._in_contact else SOFT_TISSUE_DAMPING
             factor = math.exp(-damp * dt)
-            node.set_velocity(
-                (v[0] * factor, v[1] * factor, v[2] * factor), dt
-            )
+            node.set_velocity((v[0] * factor, v[1] * factor, v[2] * factor), dt)
 
-    # ------------------------------------------------------------------
-    # collisions
-    # ------------------------------------------------------------------
+    # -- collisions ──────────────────────────────────────────────────────
+
+    def _active_colliders(self):
+        """Static colliders + spinner/sweeper boxes at the current tick."""
+        colliders = list(self.static_colliders)
+        elapsed = self.elapsed
+        for spinner in self.spinners:
+            theta = spinner["phase"] + spinner["speed"] * elapsed
+            pivot = spinner["pivot"]
+            length = spinner["length"]
+            half = length * 0.5
+            off_x = math.sin(theta) * half
+            off_y = -math.cos(theta) * half
+            center = (pivot[0] + off_x, pivot[1] + off_y, pivot[2])
+            # center velocity
+            center_v = (
+                length * 0.5 * spinner["speed"] * math.cos(theta),
+                length * 0.5 * spinner["speed"] * math.sin(theta),
+                0.0,
+            )
+            colliders.append({
+                "name": spinner["name"],
+                "role": "spinner",
+                "center": list(center),
+                "size": [spinner["width"], length, spinner["depth"]],
+                "rotation_x": theta,
+                "rotation_axis": "z",
+                "vel": center_v,
+                "color": spinner.get("color"),
+            })
+        for sweeper in self.sweepers:
+            phase = sweeper.get("phase", 0.0)
+            speed = sweeper.get("speed", 1.5)
+            amplitude = sweeper.get("amplitude", 2.0)
+            center = sweeper["center"]
+            cx = center[0] + amplitude * math.sin(speed * elapsed + phase)
+            vx = amplitude * speed * math.cos(speed * elapsed + phase)
+            colliders.append({
+                "name": sweeper["name"],
+                "role": "sweep",
+                "center": [cx, center[1], center[2]],
+                "size": list(sweeper["size"]),
+                "rotation_x": 0.0,
+                "rotation_axis": "x",
+                "vel": (vx, 0.0, 0.0),
+                "color": sweeper.get("color"),
+            })
+        return colliders
 
     def _apply_collisions(self, dt):
         for node in self.nodes.values():
             node._in_contact = False
             node._in_contact_surface = None
-            for collider in self.colliders:
+            for collider in self._active_colliders():
                 self._collide_node(node, collider, dt)
+            for prop in self.props:
+                if prop.is_alive():
+                    self._collide_node_with_prop(node, prop, dt)
             self._apply_ground_rest(node, dt)
 
-    def _apply_ground_rest(self, node, dt):
-        """Resting-contact treatment for nodes at rest on the ground.
-
-        Bones/joints push a resting limb back up every substep; without this
-        the limb hovers and buzzes instead of settling. Snap residual
-        penetration to the resting height, record a landing impact, drain the
-        vertical velocity and apply Coulomb ground friction + strong joint
-        damping, so the ragdoll thuds and settles flat with zero floor jitter.
-        """
-        if node._in_contact:
-            return  # the OBB collision already resolved this node this substep
-        ground = self.ground
-        if ground is None:
-            return
-        gcx, _, gcz = ground["center"]
-        gx, _, gz = ground["size"]
-        if abs(node.x - gcx) > gx * 0.5 + node.r:
-            return
-        if abs(node.z - gcz) > gz * 0.5 + node.r:
-            return
-        if node.y > node.r + GROUND_REST_EPSILON:
-            return
-
-        v = node.velocity(dt)
-        impact = -v[1]  # positive = falling toward the ground (normal is +y)
-        if impact >= 1.0:
-            self.max_impact_speed = max(self.max_impact_speed, impact)
-            self._damage_events.append(
-                {
-                    "name": node.name,
-                    "impact": impact,
-                    "surface": "ground",
-                }
-            )
-            self.ground_hits += 1
-
-        if node.y < node.r:
-            node.y = node.r
-
-        fric = math.exp(-GROUND_FRICTION * dt)
-        factor = math.exp(-CONTACT_FLEXION_DAMPING * dt)
-        node.set_velocity(
-            (v[0] * fric * factor, 0.0, v[2] * fric * factor), dt
-        )
-        node._in_contact = True
-        node._in_contact_surface = "ground"
-
     def _collide_node(self, node, collider, dt):
-        """Push one node (sphere) out of the collider box and update velocity.
-
-        The velocity is resolved from the pre-push-out state; the positional
-        correction never injects rebound velocity. Restitution is low and
-        capped, with a resting-contact threshold that fully kills bounce.
-        """
+        """Push one node out of an oriented box and update its velocity."""
         cx, cy, cz = collider["center"]
         sx, sy, sz = collider["size"]
         hx, hy, hz = sx * 0.5, sy * 0.5, sz * 0.5
         rot_x = collider.get("rotation_x", 0.0)
+        axis = collider.get("rotation_axis", "x")
 
         dx = node.x - cx
         dy = node.y - cy
         dz = node.z - cz
 
-        # Velocity is resolved from the pre-push-out state so the positional
-        # correction below can never mint rebound velocity.
         v_pre = node.velocity(dt)
-        # world -> local box frame (rotation about world X axis)
-        cos_t = math.cos(rot_x)
-        sin_t = math.sin(rot_x)
-        lx = dx
-        ly = dy * cos_t + dz * sin_t
-        lz = -dy * sin_t + dz * cos_t
+        collider_vel = collider.get("vel")
+
+        if axis == "z":
+            cos_t = math.cos(rot_x)
+            sin_t = math.sin(rot_x)
+            lx = cos_t * dx + sin_t * dy
+            ly = -sin_t * dx + cos_t * dy
+            lz = dz
+        else:
+            cos_t = math.cos(rot_x)
+            sin_t = math.sin(rot_x)
+            lx = dx
+            ly = dy * cos_t + dz * sin_t
+            lz = -dy * sin_t + dz * cos_t
 
         r = node.r
         closest_lx = max(-hx, min(hx, lx))
@@ -651,7 +1113,6 @@ class Physics:
 
         penetration = r - d_local
         if d_local < 1e-9:
-            # sphere entirely inside the box: push out along the smallest axis
             pen = (hx + r - abs(lx), hy + r - abs(ly), hz + r - abs(lz))
             idx = min(range(3), key=lambda i: pen[i])
             if idx == 0:
@@ -668,23 +1129,34 @@ class Physics:
             hit_depth = penetration
 
         # local -> world normal
-        wx = local_normal[0]
-        wy = local_normal[1] * cos_t - local_normal[2] * sin_t
-        wz = local_normal[1] * sin_t + local_normal[2] * cos_t
+        if axis == "z":
+            wx = local_normal[0] * cos_t - local_normal[1] * sin_t
+            wy = local_normal[0] * sin_t + local_normal[1] * cos_t
+            wz = local_normal[2]
+        else:
+            wx = local_normal[0]
+            wy = local_normal[1] * cos_t - local_normal[2] * sin_t
+            wz = local_normal[1] * sin_t + local_normal[2] * cos_t
         world_normal = _normalize((wx, wy, wz))
 
-        # Resolve velocity before the push-out displacement can leak in.
-        vn = _dot(v_pre, world_normal)
+        # Surface velocity (moving spinner/sweeper).
+        if collider_vel is not None:
+            rel = (v_pre[0] - collider_vel[0], v_pre[1] - collider_vel[1], v_pre[2] - collider_vel[2])
+        else:
+            rel = v_pre
+        vn = _dot(rel, world_normal)
         impact = -vn  # positive = moving into the surface
+
         tangent = (
-            v_pre[0] - world_normal[0] * vn,
-            v_pre[1] - world_normal[1] * vn,
-            v_pre[2] - world_normal[2] * vn,
+            rel[0] - world_normal[0] * vn,
+            rel[1] - world_normal[1] * vn,
+            rel[2] - world_normal[2] * vn,
         )
 
         node.x += world_normal[0] * hit_depth
         node.y += world_normal[1] * hit_depth
         node.z += world_normal[2] * hit_depth
+
         surface_role = collider["role"]
         if surface_role == "ground":
             tangent_damp = GROUND_FRICTION
@@ -692,6 +1164,9 @@ class Physics:
         elif surface_role == "ramp":
             tangent_damp = RAMP_FRICTION
             restitution = RAMP_RESTITUTION
+        elif surface_role == "bounce":
+            tangent_damp = 0.8
+            restitution = 0.72
         else:
             tangent_damp = LAUNCHER_FRICTION
             restitution = LAUNCHER_RESTITUTION
@@ -702,7 +1177,6 @@ class Physics:
             tangent[2] * math.exp(-tangent_damp * dt),
         )
 
-        # restitution: zero at rest, otherwise low and capped
         if impact < REST_VELOCITY_THRESHOLD:
             vn_out = 0.0
         else:
@@ -710,37 +1184,356 @@ class Physics:
         if impact <= 0.0:
             vn_out = 0.0
 
-        node.set_velocity(
-            (
-                tangent[0] + world_normal[0] * vn_out,
-                tangent[1] + world_normal[1] * vn_out,
-                tangent[2] + world_normal[2] * vn_out,
-            ),
-            dt,
+        if surface_role == "bounce" and impact > REST_VELOCITY_THRESHOLD:
+            vn_out = min(11.0, vn_out * 1.7 + 6.5)
+
+        new_v = (
+            tangent[0] + world_normal[0] * vn_out,
+            tangent[1] + world_normal[1] * vn_out,
+            tangent[2] + world_normal[2] * vn_out,
         )
+        if collider_vel is not None:
+            new_v = (
+                new_v[0] + collider_vel[0],
+                new_v[1] + collider_vel[1],
+                new_v[2] + collider_vel[2],
+            )
+
+        node.set_velocity(new_v, dt)
         node._in_contact = True
         node._in_contact_surface = surface_role
 
-        if impact >= 1.0:
+        if impact >= IMPACT_THRESHOLD:
             self.max_impact_speed = max(self.max_impact_speed, impact)
-            self._damage_events.append(
-                {
-                    "name": node.name,
-                    "impact": impact,
-                    "surface": surface_role,
-                }
-            )
+            self._record_impact_damage(node, surface_role, impact, world_normal)
             if surface_role == "ground":
                 self.ground_hits += 1
-            elif surface_role == "ramp":
+            elif surface_role in ("ramp", "stair"):
                 self.ramp_hits += 1
             elif surface_role == "launcher":
                 self.launcher_hits += 1
+            else:
+                self.obstacle_hits += 1
         return (impact, world_normal, hit_depth, surface_role)
 
-    # ------------------------------------------------------------------
-    # telemetry / damage / preview
-    # ------------------------------------------------------------------
+    def _apply_ground_rest(self, node, dt):
+        if node._in_contact:
+            return
+        ground = self.ground
+        if ground is None:
+            return
+        gcx, _, gcz = ground["center"]
+        gx, _, gz = ground["size"]
+        if abs(node.x - gcx) > gx * 0.5 + node.r:
+            return
+        if abs(node.z - gcz) > gz * 0.5 + node.r:
+            return
+        if node.y > node.r + GROUND_REST_EPSILON:
+            return
+
+        v = node.velocity(dt)
+        impact = -v[1]
+        if impact >= 1.0:
+            self.max_impact_speed = max(self.max_impact_speed, impact)
+            self._record_impact_damage(
+                node, "ground", impact, (0.0, 1.0, 0.0)
+            )
+            self.ground_hits += 1
+
+        if node.y < node.r:
+            node.y = node.r
+
+        fric = math.exp(-GROUND_FRICTION * dt)
+        factor = math.exp(-CONTACT_FLEXION_DAMPING * dt)
+        node.set_velocity((v[0] * fric * factor, 0.0, v[2] * fric * factor), dt)
+        node._in_contact = True
+        node._in_contact_surface = "ground"
+
+    def _collide_node_with_prop(self, node, prop, dt):
+        """Push a node out of a dynamic prop (crate/barrel/wall)."""
+        dx = node.x - prop.center[0]
+        dy = node.y - prop.center[1]
+        dz = node.z - prop.center[2]
+        hx = prop.size[0] * 0.5 + node.r
+        hy = prop.size[1] * 0.5 + node.r
+        hz = prop.size[2] * 0.5 + node.r
+        if abs(dx) > hx or abs(dy) > hy or abs(dz) > hz:
+            return None
+
+        pen_x = hx - abs(dx)
+        pen_y = hy - abs(dy)
+        pen_z = hz - abs(dz)
+        min_pen = min(pen_x, pen_y, pen_z)
+        if min_pen == pen_x:
+            axis = (1, 0, 0)
+            sign = 1.0 if dx >= 0.0 else -1.0
+        elif min_pen == pen_y:
+            axis = (0, 1, 0)
+            sign = 1.0 if dy >= 0.0 else -1.0
+        else:
+            axis = (0, 0, 1)
+            sign = 1.0 if dz >= 0.0 else -1.0
+        normal = (axis[0] * sign, axis[1] * sign, axis[2] * sign)
+
+        v_pre = node.velocity(dt)
+        prop_v = (prop.vx, prop.vy, prop.vz)
+        rel = (
+            v_pre[0] - prop_v[0],
+            v_pre[1] - prop_v[1],
+            v_pre[2] - prop_v[2],
+        )
+        vn = _dot(rel, normal)
+        impact = -vn
+
+        # Push node out.
+        node.x += normal[0] * min_pen
+        node.y += normal[1] * min_pen
+        node.z += normal[2] * min_pen
+
+        # Momentum transfer to the prop (approx: node loses speed).
+        if impact > 0.0:
+            ref_mass = node.mass + prop.mass
+            transfer_x = rel[0] * (node.mass / ref_mass)
+            prop.vx += transfer_x * 0.85
+            prop.vy += rel[1] * (node.mass / ref_mass) * 0.85
+            prop.vz += rel[2] * (node.mass / ref_mass) * 0.85
+            if prop.kind == "crate":
+                lateral = abs(rel[0]) * abs(rel[0]) + abs(rel[2]) * abs(rel[2])
+                if lateral > CRATE_TOPPLING_IMPLUSE:
+                    prop.omega_x += (rel[2] * 0.9 + rel[1] * 0.25) * 0.25
+                    prop.omega_z += (rel[0] * 0.9 + rel[1] * 0.25) * 0.25
+            elif prop.kind == "barrel":
+                prop.omega_x += rel[2] * 0.5
+                prop.omega_z += rel[0] * 0.5
+
+        tangent = (
+            rel[0] - normal[0] * vn,
+            rel[1] - normal[1] * vn,
+            rel[2] - normal[2] * vn,
+        )
+        if impact < REST_VELOCITY_THRESHOLD:
+            vn_out = 0.0
+        else:
+            vn_out = min(0.30, 0.25) * impact
+        if impact <= 0.0:
+            vn_out = 0.0
+        node.set_velocity(
+            (prop_v[0] + tangent[0] + normal[0] * vn_out,
+             tangent[1] + normal[1] * vn_out + prop_v[1],
+             prop_v[2] + tangent[2] + normal[2] * vn_out),
+            dt,
+        )
+        node._in_contact = True
+        node._in_contact_surface = prop.kind
+
+        if impact >= IMPACT_THRESHOLD:
+            prop.settled = False
+            prop._settle_ticks = 0
+            self.max_impact_speed = max(self.max_impact_speed, impact)
+            self._record_impact_damage(node, prop.kind, impact, normal, prop.sub_kind)
+            prop.hits += 1
+            prop.impact_total += impact * node.mass
+            prop.impact_peak = max(prop.impact_peak, impact)
+            self.obstacle_hits += 1
+            if prop.kind == "wall":
+                prop.integrity -= impact * 8.0
+                if prop.integrity <= 0.0 or prop.impact_peak >= WALL_BREAK_PEAK:
+                    self._shatter_wall(prop, normal)
+        return (impact, normal, min_pen, prop.kind)
+
+    def _shatter_wall(self, wall, direction=(0.0, 1.0, 0.0)):
+        """Break a wall into debris shards; momentum-conserving."""
+        if wall.shattered:
+            return
+        wall.shattered = True
+        wall.vx = 0.0
+        wall.vy = 0.0
+        wall.vz = 0.0
+        shards = _debris_from_wall(wall, direction, self._rng)
+        for shard in shards:
+            if len(self.debris) >= DEBRIS_MAX:
+                break
+            self.debris.append(shard)
+
+    # -- world props, debris ────────────────────────────────────────────
+
+    def _step_world_props(self, dt):
+        # Walls are static architecture (only shatter); crates/barrels are dynamic.
+        for prop in self.props:
+            if prop.kind == "wall":
+                continue
+            if not prop.is_alive() or prop.settled:
+                continue
+            # Gravity.
+            prop.vy -= GRAVITY * dt
+            # Damping.
+            drag = math.exp(-PROP_DAMPING * dt)
+            prop.vx *= drag
+            prop.vz *= drag
+            # Angular drag.
+            prop.omega_x *= math.exp(-2.5 * dt)
+            prop.omega_z *= math.exp(-2.5 * dt)
+            prop.center[0] += prop.vx * dt
+            prop.center[1] += prop.vy * dt
+            prop.center[2] += prop.vz * dt
+            prop.angle_x = (prop.angle_x + prop.omega_x * dt) % (2.0 * math.pi)
+            prop.angle_z = (prop.angle_z + prop.omega_z * dt) % (2.0 * math.pi)
+
+            # Static collider support (ground, steps, beams, ...).
+            support = self._support_top_for_prop(prop)
+            if support is not None:
+                bottom = prop.center[1] - prop.size[1] * 0.5
+                if bottom <= support + 0.001:
+                    prop.center[1] = support + prop.size[1] * 0.5
+                    if prop.vy < 0.0:
+                        prop.vy = 0.0
+                    prop.vx *= math.exp(-8.0 * dt)
+                    prop.vz *= math.exp(-8.0 * dt)
+                    prop.omega_x = 0.0
+                    prop.omega_z = 0.0
+                    prop._settle_ticks += 1
+                    if prop._settle_ticks > 30:
+                        prop.settled = True
+                    if prop.settled:
+                        continue
+            else:
+                prop._settle_ticks = 0
+
+            # Stay in world bounds laterally — never tunnel through the world.
+            if abs(prop.center[0]) > 60.0:
+                prop.center[0] = 0.0 if abs(prop.center[0]) > 70.0 else prop.center[0] * 0.5
+                prop.vx *= -0.25
+            if abs(prop.center[2]) > 90.0:
+                prop.center[2] = 90.0 if prop.center[2] > 0.0 else -90.0
+                prop.vz *= -0.25
+
+        # Debris shards: gravity + ground rest.
+        ground = self.ground
+        gtop = 0.0
+        for shard in self.debris:
+            if shard.settled:
+                continue
+            shard.vy -= GRAVITY * dt
+            shard.x += shard.vx * dt
+            shard.y += shard.vy * dt
+            shard.z += shard.vz * dt
+            shard.angle_x += shard.omega_x * dt
+            shard.angle_z += shard.omega_z * dt
+            shard.omega_x *= 0.985
+            shard.omega_z *= 0.985
+            bottom = shard.y - shard.size[1] * 0.5
+            if bottom < gtop:
+                shard.y = gtop + shard.size[1] * 0.5
+                if abs(shard.vy) > 1.0:
+                    shard.vy = -shard.vy * 0.18
+                    shard.vx *= 0.6
+                    shard.vz *= 0.6
+                    shard.omega_x *= 0.5
+                    shard.omega_z *= 0.5
+                else:
+                    shard.vy = 0.0
+                    shard.vx *= 0.85
+                    shard.vz *= 0.85
+                    shard.settled = True
+                    continue
+
+            if abs(shard.vx) < 0.05 and abs(shard.vz) < 0.05:
+                shard._settle_ticks += 1
+                if shard._settle_ticks > 30:
+                    shard.settled = True
+            else:
+                shard._settle_ticks = 0
+
+            if abs(shard.x) > 60.0:
+                shard.vx *= -0.3
+                shard.x = 60.0 if shard.x > 0 else -60.0
+            if abs(shard.z) > 90.0:
+                shard.vz *= -0.3
+                shard.z = 90.0 if shard.z > 0 else -90.0
+
+        # Prop-vs-prop topple: lateral collision between stacked crates.
+        alive = [p for p in self.props if p.is_alive() and not p.settled]
+        for i in range(len(alive)):
+            for j in range(i + 1, len(alive)):
+                self._resolve_prop_pair(alive[i], alive[j])
+
+    def _prop_is_within_bounds(self, prop, col):
+        cx, cy, cz = col["center"]
+        sx, sy, sz = col["size"]
+        rot = col.get("rotation_x", 0.0)
+        if abs(prop.center[0] - cx) > sx * 0.5 + prop.size[0] * 0.25:
+            return None
+        if abs(prop.center[2] - cz) > sz * 0.5 + prop.size[2] * 0.25:
+            return None
+        top = cy + sy * 0.5
+        if abs(rot) > 1e-6:
+            top = cy + sy * 0.5 * math.cos(rot) + abs(prop.center[2] - cz) * math.sin(rot)
+        return top
+
+    def _support_top_for_prop(self, prop):
+        """Highest support surface under the prop (ground, statics, props)."""
+        best = 0.0 if (prop.center[1] - prop.size[1] * 0.5) < 0.5 or True else None
+        for col in self.static_colliders:
+            top = self._prop_is_within_bounds(prop, col)
+            if top is None:
+                continue
+            if top <= prop.center[1] - prop.size[1] * 0.5 + 0.05:
+                best = max(best, top) if best is not None else top
+        for other in self.props:
+            if other is prop or not other.is_alive():
+                continue
+            if abs(prop.center[0] - other.center[0]) > (prop.size[0] + other.size[0]) * 0.5:
+                continue
+            if abs(prop.center[2] - other.center[2]) > (prop.size[2] + other.size[2]) * 0.5:
+                continue
+            top = other.center[1] + other.size[1] * 0.5
+            if top <= prop.center[1] - prop.size[1] * 0.5 + 0.05:
+                best = max(best, top) if best is not None else top
+        return best
+
+    def _resolve_prop_pair(self, a, b):
+        dx = a.center[0] - b.center[0]
+        dy = a.center[1] - b.center[1]
+        dz = a.center[2] - b.center[2]
+        hx = (a.size[0] + b.size[0]) * 0.5
+        hy = (a.size[1] + b.size[1]) * 0.5
+        hz = (a.size[2] + b.size[2]) * 0.5
+        if abs(dx) >= hx or abs(dy) >= hy or abs(dz) >= hz:
+            return
+        pen_x = hx - abs(dx)
+        pen_y = hy - abs(dy)
+        pen_z = hz - abs(dz)
+        min_pen = min(pen_x, pen_y, pen_z)
+        if min_pen == pen_y:
+            # Overlap mostly vertical — separate along Y.
+            sign = 1.0 if dy >= 0.0 else -1.0
+            a.center[1] += sign * min_pen * 0.5
+            b.center[1] -= sign * min_pen * 0.5
+            # Top crate falls off the bottom one.
+            if dy > 0.0:
+                # a is above b; a will fall — keep velocity.
+                a.vy -= 1.5
+            elif dy < 0.0:
+                b.vy -= 1.5
+            # Push bottom crate sideways? no — topple is angular.
+            return
+        if min_pen == pen_x:
+            sign = 1.0 if dx >= 0.0 else -1.0
+            a.center[0] += sign * min_pen * 0.5
+            b.center[0] -= sign * min_pen * 0.5
+            # Angular topple for the pushed crate(s).
+            push = 1.5 if abs(a.vx) > abs(b.vx) else 1.5
+            a.omega_z += sign * 0.25
+            b.omega_z += -sign * 0.25
+        else:
+            sign = 1.0 if dz >= 0.0 else -1.0
+            a.center[2] += sign * min_pen * 0.5
+            b.center[2] -= sign * min_pen * 0.5
+            if abs(a.vz) >= abs(b.vz):
+                a.omega_x += sign * 0.25
+            b.omega_x += -sign * 0.25
+
+    # -- telemetry / report / preview ───────────────────────────────────
 
     def telemetry(self):
         cm = self.center_of_mass()
@@ -764,6 +1557,7 @@ class Physics:
             "ground_hits": self.ground_hits,
             "ramp_hits": self.ramp_hits,
             "launcher_hits": self.launcher_hits,
+            "obstacle_hits": self.obstacle_hits,
             "settled": self.settled,
             "pre_launch": not self.launched,
             "steps": self.steps,
@@ -773,32 +1567,11 @@ class Physics:
             "segment_direction_x": seg[0],
             "segment_direction_y": seg[1],
             "segment_direction_z": seg[2],
-        }
-
-    def damage_report(self):
-        """Lightweight damage summary (V3b builds the full report card)."""
-        per_zone = {}
-        total = 0.0
-        peak = 0.0
-        hits = 0
-        for event in self._damage_events:
-            zone = models.JOINT_TO_ZONE.get(event["name"], "Other")
-            per_zone[zone] = per_zone.get(zone, 0.0) + event["impact"]
-            total += event["impact"]
-            peak = max(peak, event["impact"])
-            hits += 1
-        return {
-            "hits": hits,
-            "total_impact_speed": total,
-            "peak_impact_speed": peak,
-            "per_zone": per_zone,
+            "elapsed": self.elapsed,
         }
 
     def preview_arc(self, steps=96, dt_preview=0.045, max_time=5.0):
-        """3D parabolic trajectory preview from the current spawn pose.
-
-        Stops once the predicted center-of-mass falls below the ground plane.
-        """
+        """Parabolic trajectory preview from the spawn pose."""
         preset = clamp_preset(self.preset)
         pitch = math.radians(preset["angle_deg"])
         yaw = math.radians(preset["yaw_deg"])
@@ -808,11 +1581,7 @@ class Physics:
             math.sin(pitch),
             math.cos(yaw) * math.cos(pitch),
         )
-        launch_velocity = (
-            forward[0] * power,
-            forward[1] * power,
-            forward[2] * power,
-        )
+        launch_velocity = (forward[0] * power, forward[1] * power, forward[2] * power)
         cm0 = self._initial_cm or self.center_of_mass()
         arc = []
         t = 0.0
@@ -827,10 +1596,6 @@ class Physics:
             t += dt_preview
             step_count += 1
         return arc
-
-    @property
-    def ground_y(self):
-        return 0.0
 
     def all_nodes_pose(self):
         """Return {name: {name, x, y, z, qx, qy, qz, qw}} for each limb."""
@@ -848,3 +1613,170 @@ class Physics:
                 "qw": qw,
             }
         return pose
+
+    def bone_poses(self):
+        """Per-bone world transforms + grade for the X-Ray overlay."""
+        out = []
+        pelvis = self.nodes.get("pelvis")
+        head = self.nodes.get("head")
+        spine_axis = _spine_axis(self)
+        for name, bone in BONE_BY_NAME.items():
+            macro = bone["macro_limb"]
+            if bone["group"] in ("spine", "thorax", "pelvis") or macro in ("neck", "upper_chest", "mid_torso", "pelvis"):
+                if pelvis is None or head is None:
+                    continue
+                axial = bone["axial"] if bone["axial"] else 0.5
+                ax = pelvis.x + (head.x - pelvis.x) * axial
+                ay = pelvis.y + (head.y - pelvis.y) * axial
+                az = pelvis.z + (head.z - pelvis.z) * axial
+                spread = 0.03
+                if bone["group"] == "thorax":
+                    spread = 0.13 if "rib" in name else 0.16
+                if name.startswith("clavicle") or name.startswith("scapula"):
+                    spread = 0.19
+                if name.startswith("ilium"):
+                    spread = 0.11
+                ox = bone["lateral"] * spread
+                out.append({
+                    "name": name,
+                    "label": bone["label"],
+                    "group": bone["group"],
+                    "kind": bone["kind"],
+                    "lateral": bone["lateral"],
+                    "x": ax + ox,
+                    "y": ay,
+                    "z": az,
+                    "r": bone["radius"],
+                    "dx": spine_axis[0],
+                    "dy": spine_axis[1],
+                    "dz": spine_axis[2],
+                    "grade": self._settled_grade_for_bone(self._trauma[name]),
+                })
+                continue
+            seg = _PHYSICS_BONE_SEGMENTS.get(macro)
+            if seg is None:
+                continue
+            parent_name, child_name = seg
+            p = self.nodes.get(parent_name)
+            c = self.nodes.get(child_name)
+            if p is None or c is None:
+                continue
+            axial = bone["axial"] if bone["axial"] else 0.5
+            ax = p.x + (c.x - p.x) * axial
+            ay = p.y + (c.y - p.y) * axial
+            az = p.z + (c.z - p.z) * axial
+            spread = 0.05
+            if bone["group"] == "upper_limb":
+                spread = 0.04 if name.startswith(("radius", "ulna", "wrist", "hand")) else 0.05
+            if bone["group"] == "lower_limb":
+                spread = 0.05
+            ox = bone["lateral"] * spread
+            dx = c.x - p.x
+            dy = c.y - p.y
+            dz = c.z - p.z
+            seg_len = _length((dx, dy, dz))
+            if seg_len < 1e-9:
+                dx, dy, dz = 0.0, 1.0, 0.0
+            else:
+                dx, dy, dz = _normalize((dx, dy, dz))
+            # Cranium/mandible/head bones get a head-biased axial.
+            if bone["group"] == "head":
+                if name == "cranium":
+                    ax, ay, az = head.x, head.y, head.z
+                    dx, dy, dz = spine_axis[0], spine_axis[1], spine_axis[2]
+            out.append({
+                "name": name,
+                "label": bone["label"],
+                "group": bone["group"],
+                "kind": bone["kind"],
+                "lateral": bone["lateral"],
+                "x": ax + ox,
+                "y": ay,
+                "z": az,
+                "r": bone["radius"],
+                "dx": dx,
+                "dy": dy,
+                "dz": dz,
+                "grade": self._settled_grade_for_bone(self._trauma[name]),
+            })
+        return out
+
+    @property
+    def ground_y(self):
+        return 0.0
+
+    def props_snapshot(self):
+        out = []
+        for prop in self.props:
+            if not prop.is_alive():
+                continue
+            out.append({
+                "name": prop.name,
+                "kind": prop.kind,
+                "sub_kind": prop.sub_kind,
+                "center": list(prop.center),
+                "size": list(prop.size),
+                "color": list(prop.color) if prop.color else None,
+                "integrity": prop.integrity,
+                "angle_x": prop.angle_x,
+                "angle_z": prop.angle_z,
+                "settled": prop.settled,
+            })
+        return out
+
+    def debris_snapshot(self):
+        out = []
+        for shard in self.debris:
+            out.append({
+                "name": shard.name,
+                "x": shard.x,
+                "y": shard.y,
+                "z": shard.z,
+                "size": list(shard.size),
+                "color": list(shard.color) if shard.color else None,
+                "angle_x": shard.angle_x,
+                "angle_z": shard.angle_z,
+                "settled": shard.settled,
+            })
+        return out
+
+    def spinners_snapshot(self):
+        elapsed = self.elapsed
+        out = []
+        for spinner in self.spinners:
+            theta = spinner["phase"] + spinner["speed"] * elapsed
+            pivot = spinner["pivot"]
+            length = spinner["length"]
+            half = length * 0.5
+            off_x = math.sin(theta) * half
+            off_y = -math.cos(theta) * half
+            out.append({
+                "name": spinner["name"],
+                "role": "spinner",
+                "pivot": list(pivot),
+                "center": [pivot[0] + off_x, pivot[1] + off_y, pivot[2]],
+                "size": [spinner["width"], length, spinner["depth"]],
+                "rotation_x": theta,
+                "rotation_axis": "z",
+                "color": list(spinner.get("color") or [0.72, 0.44, 0.20]),
+            })
+        return out
+
+    def sweepers_snapshot(self):
+        elapsed = self.elapsed
+        out = []
+        for sweeper in self.sweepers:
+            phase = sweeper.get("phase", 0.0)
+            speed = sweeper.get("speed", 1.5)
+            amplitude = sweeper.get("amplitude", 2.0)
+            center = sweeper["center"]
+            cx = center[0] + amplitude * math.sin(speed * elapsed + phase)
+            out.append({
+                "name": sweeper["name"],
+                "role": "sweep",
+                "center": [cx, center[1], center[2]],
+                "size": list(sweeper["size"]),
+                "rotation_x": 0.0,
+                "color": list(sweeper.get("color") or [0.55, 0.44, 0.28]),
+            })
+        return out

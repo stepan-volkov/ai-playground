@@ -161,16 +161,24 @@ class TestState:
             "sim_time",
             "paused",
             "speed",
+            "world_id",
+            "ragdoll_id",
             "launched",
             "settled",
             "arena",
             "preset",
             "preview",
             "ground_y",
+            "spawn_point",
             "launcher",
             "nodes",
             "bonds",
             "segments",
+            "bones",
+            "debris",
+            "props",
+            "spinners",
+            "sweepers",
             "damage_report",
             "telemetry",
         ):
@@ -178,6 +186,8 @@ class TestState:
         assert data["paused"] is False
         assert data["speed"] == 1.0
         assert data["launched"] is False
+        assert data["world_id"] == "mega_staircase"
+        assert data["ragdoll_id"] == "basic"
         assert data["ground_y"] == 0.0
         assert set(data["preset"]) == {
             "angle_deg",
@@ -185,9 +195,11 @@ class TestState:
             "power_mps",
             "spin_rads",
         }
-        assert data["arena"]["name"] == "basic"
+        assert data["arena"]["id"] == "mega_staircase"
+        assert data["arena"]["name"]
         assert "colliders" in data["arena"]
         assert data["arena"]["colliders"] >= 1
+        assert len(data["bones"]) == 60
         assert len(data["nodes"]) == 19
         assert len(data["bonds"]) == len(BONES)
         assert len(data["segments"]) == len(BONES)
@@ -221,11 +233,16 @@ class TestState:
             "total_impact_speed",
             "peak_impact_speed",
             "per_zone",
+            "bones",
         ):
             assert key in report
         assert report["hits"] == 0
         assert report["total_impact_speed"] == 0.0
         assert report["peak_impact_speed"] == 0.0
+        assert len(report["bones"]) == 60
+        for record in report["bones"].values():
+            assert record["grade"] == "intact"
+            assert record["peak_g"] == 0.0
 
     def test_state_advances_over_time(self, server):
         _post(server, {"action": "launch"})
@@ -246,9 +263,13 @@ class TestState:
 
 class TestAssets:
     def test_arena_glb_served_and_valid(self, server):
-        resp = _get(server, "/assets/arena_basic.glb")
+        resp = _get(server, "/assets/worlds/mega_staircase.glb")
         assert resp.status_code == 200
         assert resp.content[:4] == b"glTF"
+        for world_id in ("wall_gauntlet", "pendulum_gauntlet"):
+            resp = _get(server, f"/assets/worlds/{world_id}.glb")
+            assert resp.status_code == 200
+            assert resp.content[:4] == b"glTF"
 
     def test_ragdoll_glb_served_and_valid(self, server):
         resp = _get(server, "/assets/ragdoll_basic.glb")
@@ -259,11 +280,17 @@ class TestAssets:
         resp = _get(server, "/assets/ragdoll_manifest.json")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["version"] == "3.0.0"
-        assert len(data["limbs"]) == 19
+        assert data["version"] == "3.1.0"
+        tiers = data["tiers"]
+        assert len(tiers["tier_1_macro_limbs"]) == 16
+        assert len(tiers["tier_2_skeleton"]) == 60
+        assert len(data["physics_limbs"]) == 19
 
     def test_limb_glb_served(self, server):
         resp = _get(server, "/assets/ragdoll_limbs/head.glb")
+        assert resp.status_code == 200
+        assert resp.content[:4] == b"glTF"
+        resp = _get(server, "/assets/ragdoll_limbs/macro/upper_torso.glb")
         assert resp.status_code == 200
         assert resp.content[:4] == b"glTF"
 
@@ -297,16 +324,16 @@ class TestControl:
             server,
             {
                 "action": "set_preset",
-                "angle_deg": 85.0,
-                "yaw_deg": 60.0,
+                "angle_deg": 95.0,
+                "yaw_deg": 90.0,
                 "power_mps": 45.0,
                 "spin_rads": 9.0,
             },
         )
         assert resp.status_code == 200
         preset = resp.json()["preset"]
-        assert preset["angle_deg"] == 80.0
-        assert preset["yaw_deg"] == 45.0
+        assert preset["angle_deg"] == 85.0
+        assert preset["yaw_deg"] == 75.0
         assert preset["power_mps"] == 40.0
         assert preset["spin_rads"] == 8.0
 
