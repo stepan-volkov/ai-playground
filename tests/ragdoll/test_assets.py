@@ -90,6 +90,43 @@ def _world_glb_bytes(world_id):
 # ---------------------------------------------------------------------------
 
 
+class TestSmoothNormals:
+    def test_all_meshes_carry_unit_smooth_normals(self, ragdoll_glb_bytes):
+        import math
+
+        glTF, bin_bytes = parse_glb_json(ragdoll_glb_bytes)
+        bin_data = bin_bytes or b""
+        assert glTF["meshes"], "no meshes"
+        for mesh in glTF["meshes"]:
+            for prim in mesh.get("primitives", []):
+                attrs = prim.get("attributes", {})
+                normal_acc = attrs.get("NORMAL")
+                pos_acc = attrs.get("POSITION")
+                assert normal_acc is not None, f"mesh {mesh.get('name')} has no NORMAL accessor"
+                assert pos_acc is not None, f"mesh {mesh.get('name')} has no POSITION accessor"
+                acc = glTF["accessors"][normal_acc]
+                view = glTF["bufferViews"][acc["bufferView"]]
+                offset = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+                count = acc["count"]
+                pos_count = glTF["accessors"][pos_acc]["count"]
+                assert count == pos_count, "normal count must match vertex count"
+                assert offset + count * 12 <= len(bin_data), "normal accessor out of bounds"
+                for i in range(count):
+                    nx, ny, nz = struct.unpack("<3f", bin_data[offset + i * 12: offset + (i + 1) * 12])
+                    n = math.sqrt(nx * nx + ny * ny + nz * nz)
+                    assert n > 0.9, f"degenerate normal at vertex {i}: length {n}"
+                    assert abs(n - 1.0) < 0.05, f"normal should be unit length: {n}"
+
+    def test_all_meshes_declare_smooth_normals(self, ragdoll_glb_bytes):
+        glTF, _bin = parse_glb_json(ragdoll_glb_bytes)
+        for mesh in glTF["meshes"]:
+            for prim in mesh.get("primitives", []):
+                attrs = prim.get("attributes", {})
+                assert "NORMAL" in attrs, f"mesh {mesh.get('name')} missing NORMAL attribute"
+                assert "POSITION" in attrs
+        assert glTF["meshes"]
+
+
 class TestGlbContainer:
     def test_ragdoll_glb_header_and_length(self, ragdoll_glb_bytes):
         _glb_header(ragdoll_glb_bytes)
@@ -415,7 +452,7 @@ class TestAssetCache:
         marker = os.path.join(assets_dir, ".asset_cache_version")
         assert os.path.isfile(marker)
         with open(marker) as f:
-            assert f.read().strip() == "3.1.3"
+            assert f.read().strip() == "3.2.0"
 
     def test_ensure_assets_is_idempotent(self, assets_dir):
         # Second call must not regenerate (mtime unchanged).

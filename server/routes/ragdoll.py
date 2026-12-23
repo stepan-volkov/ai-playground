@@ -8,11 +8,13 @@ runs continuously on the server; this blueprint owns no physics itself.
 polling never touches the physics thread (see simulation.py).
 """
 
+import json
 import os
+import queue
 import re
 import threading
 
-from flask import Blueprint, jsonify, request, send_from_directory
+from flask import Blueprint, Response, jsonify, request, send_from_directory
 
 from simulations.ragdoll.backend.simulation import (
     MAX_SPEED,
@@ -25,6 +27,8 @@ from simulations.ragdoll.backend.simulation import (
     set_world,
     state_lock,
     simulation_loop,
+    subscribe_stream,
+    unsubscribe_stream,
     _publish_snapshot,
 )
 from simulations.ragdoll.backend.world import get_world, manifest_for
@@ -53,6 +57,53 @@ def serve_index():
 def get_state():
     """Return the current authoritative simulation state (lock-free)."""
     return jsonify(get_snapshot())
+
+
+@ragdoll_bp.route('/stream')
+def stream():
+    """Server-Sent Events stream of compact JSON frames (90 Hz ticker).
+
+    Each event is a full authoritative snapshot (same payload as /state) so
+    clients can treat it exactly like a fresh poll without the polling
+    overhead. Only frames whose content changes are pushed — idle states stay
+    silent, so flight frames are strictly monotonic. `/state` remains the
+    snapshot fallback.
+    """
+    q = queue.Queue(maxsize=64)
+    subscribe_stream(q)
+
+    def generate():
+        try:
+            # Opening comment makes the connection noticeable immediately.
+            yield ": connected\n\n"
+            # Push the current snapshot synchronously so a freshly connected
+            # client always has an initial frame, even in a fully idle state.
+            try:
+                current = get_snapshot()
+                if current is not None:
+                    yield f"data: {json.dumps(current, separators=(',', ':'))}\n\n"
+            except Exception:
+                pass
+            while True:
+                try:
+                    snapshot = q.get(timeout=15.0)
+                except queue.Empty:
+                    yield ": heartbeat\n\n"
+                    continue
+                yield f"data: {json.dumps(snapshot, separators=(',', ':'))}\n\n"
+        finally:
+            unsubscribe_stream(q)
+
+    return Response(
+        generate(),
+        mimetype='text/event-stream',
+        headers={
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+            'X-Accel-Buffering': 'no',
+            'Content-Type': 'text/event-stream',
+        },
+    )
 
 
 @ragdoll_bp.route('/frontend/<path:filename>')

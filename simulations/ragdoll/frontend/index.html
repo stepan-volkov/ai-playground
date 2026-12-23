@@ -259,15 +259,9 @@
             <div id="loading-error" hidden></div>
         </div>
     </div>
-    <script type="importmap">
-        {
-            "imports": {
-                "three": "/ragdoll/frontend/src/vendor/three.module.js",
-                "three/examples/jsm/loaders/GLTFLoader.js": "/ragdoll/frontend/src/vendor/GLTFLoader.js",
-                "three/examples/jsm/controls/OrbitControls.js": "/ragdoll/frontend/src/vendor/OrbitControls.js"
-            }
-        }
-    </script>
-    <script type="module" src="/ragdoll/frontend/src/index.js"></script>
+    <script src="/ragdoll/frontend/src/vendor/babylon.js"></script>
+    <script src="/ragdoll/frontend/src/vendor/babylonjs.loaders.min.js"></script>
+    <script src="/ragdoll/frontend/src/camera-math.js"></script>
+    <script src="/ragdoll/frontend/src/index.js"></script>
 </body>
 </html>

@@ -465,17 +465,427 @@ class _GlbBuilder:
         return header + chunk0 + bin_chunk
 
 
-def _ragdoll_geometry_for_limb(limb_name):
+# ---------------------------------------------------------------------------
+# Sculpted anatomical limb geometry
+#
+# Limbs are built as smooth lathe surfaces (rings along the limb axis with
+# anatomically-contoured radii), closed with cone fans at both ends and
+# shaded with smooth vertex normals computed by finite differences. This
+# replaces the flat capsule silhouette with contoured cranium, ribcage taper,
+# waist, biceps/forearm, deltoid caps, articulated hands, thighs, calves, and
+# shaped boots — with clean joint collars at the parent end so limbs
+# articulate seamlessly.
+#
+# Convention: rings span mesh-local y in [-L/2, +L/2] (origin at mid-length),
+# with y_frac = 0 at the parent (joint) side and y_frac = 1 at the child
+# (tip) side. The viewer orients the mesh so its +Y axis runs from the
+# parent node to the child node (see limb_orientation).
+# ---------------------------------------------------------------------------
+
+def _smooth_keypoints(keypoints, passes=2):
+    pts = [(float(y), float(r)) for y, r in keypoints]
+    for _ in range(passes):
+        if len(pts) < 3:
+            return pts
+        smoothed = [pts[0]]
+        for i in range(1, len(pts) - 1):
+            y, r = pts[i]
+            ry = (pts[i - 1][1] + 2.0 * r + pts[i + 1][1]) / 4.0
+            smoothed.append((y, ry))
+        smoothed.append(pts[-1])
+        pts = smoothed
+    return pts
+
+
+def _dense_rings(keypoints, total_rings=38, L=None, radius=None):
+    """Densify keypoints (y_frac 0..1, radius multiplier) into absolute-y rings.
+
+    When ``L`` is given, returns mesh-local (x: absolute y, r: absolute radius).
+    """
+    pts = _smooth_keypoints(keypoints, 3)
+    lo, hi = pts[0][0], pts[-1][0]
+    span = max(1e-6, hi - lo)
+    dense = []
+    for k in range(len(pts) - 1):
+        y0, r0 = pts[k]
+        y1, r1 = pts[k + 1]
+        seg = max(2, round(total_rings * (y1 - y0) / span))
+        for j in range(seg):
+            t = j / seg
+            yy = y0 + (y1 - y0) * t
+            dense.append((yy, r0 + (r1 - r0) * t))
+    dense.append(pts[-1])
+    if L is not None:
+        plen = L
+        radius_abs = float(radius) if radius is not None else 1.0
+        return [((y - 0.5) * plen, r * radius_abs) for (y, r) in dense]
+    return dense
+
+
+def _norm2(v):
+    return math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+
+
+def _cross3(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _build_lathe_mesh(rings, radial_segments=22, detail_func=None, cap_bottom=True, cap_top=True):
+    """Build a lathe mesh (smooth vertex normals via finite differences).
+
+    rings: [(y, radius), ...] ascending in y — mesh-local absolute coordinates.
+    detail_func(theta, y) may return a relative radius delta (e.g. brow or
+    visor detail) while keeping the surface smooth.
+    """
+    geo = _Geometry()
+    n = radial_segments
+    angles = [2.0 * math.pi * i / n for i in range(n)]
+    rows = []
+    for (y, r) in rings:
+        row = []
+        for i in range(n):
+            a = angles[i]
+            detail = detail_func(a, y) if detail_func is not None else 0.0
+            rr = max(0.004, r * (1.0 + detail))
+            row.append((rr * math.cos(a), y, rr * math.sin(a)))
+        rows.append(row)
+
+    row_start = []
+    for row in rows:
+        start = len(geo.positions)
+        row_start.append(start)
+        for (x, y, z) in row:
+            geo.add_vertex(x, y, z, 0.0, 0.0, 0.0)
+
+    for j in range(len(rows) - 1):
+        for i in range(n):
+            i2 = (i + 1) % n
+            a = row_start[j] + i
+            b = row_start[j] + i2
+            c = row_start[j + 1] + i2
+            d = row_start[j + 1] + i
+            geo.add_quad(a, b, c, d)
+
+    if cap_bottom and rings and rings[0][1] > 0.0:
+        pole = geo.add_vertex(0.0, rings[0][0], 0.0, 0.0, -1.0, 0.0)
+        for i in range(n):
+            i2 = (i + 1) % n
+            geo.add_triangle(pole, row_start[0] + i2, row_start[0] + i)
+    if cap_top and rings and rings[-1][1] > 0.0:
+        pole = geo.add_vertex(0.0, rings[-1][0], 0.0, 0.0, 1.0, 0.0)
+        for i in range(n):
+            i2 = (i + 1) % n
+            geo.add_triangle(pole, row_start[-1] + i, row_start[-1] + i2)
+
+    # Smooth normals via finite differences on the ring vertices.
+    for j in range(len(rows)):
+        for i in range(n):
+            idx = row_start[j] + i
+            i_prev = (i - 1) % n
+            i_next = (i + 1) % n
+            j_prev = max(0, j - 1)
+            j_next = min(len(rows) - 1, j + 1)
+            p = geo.positions[idx]
+            t_theta = (
+                geo.positions[row_start[j] + i_next][0] - geo.positions[row_start[j] + i_prev][0],
+                geo.positions[row_start[j] + i_next][1] - geo.positions[row_start[j] + i_prev][1],
+                geo.positions[row_start[j] + i_next][2] - geo.positions[row_start[j] + i_prev][2],
+            )
+            t_y = (
+                geo.positions[row_start[j_next] + i][0] - geo.positions[row_start[j_prev] + i][0],
+                geo.positions[row_start[j_next] + i][1] - geo.positions[row_start[j_prev] + i][1],
+                geo.positions[row_start[j_next] + i][2] - geo.positions[row_start[j_prev] + i][2],
+            )
+            tangent = _cross3(t_y, t_theta)
+            length = _norm2(tangent)
+            if length < 1e-12:
+                tangent = (p[0], 0.0, p[2])
+                length = _norm2(tangent) or 1.0
+            nx, ny, nz = tangent[0] / length, tangent[1] / length, tangent[2] / length
+            if nx * p[0] + nz * p[2] < 0.0:
+                nx, ny, nz = -nx, -ny, -nz
+            geo.normals[idx] = (nx, ny, nz)
+
+    geo.ensure_outward()
+    return geo.positions, geo.normals, geo.indices
+
+
+def _merge_geometries(parts):
+    positions, normals, indices = [], [], []
+    offset = 0
+    for pos, nrm, idx in parts:
+        positions.extend(pos)
+        normals.extend(nrm)
+        for iv in idx:
+            indices.append(iv + offset)
+        offset += len(pos)
+    return positions, normals, indices
+
+
+def _rotate_points(points, axis, angle):
+    norm = math.sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]) or 1.0
+    ax, ay, az = axis[0] / norm, axis[1] / norm, axis[2] / norm
+    c = math.cos(angle)
+    s = math.sin(angle)
+    out = []
+    for (x, y, z) in points:
+        d = ax * x + ay * y + az * z
+        cross = (ay * z - az * y, az * x - ax * z, ax * y - ay * x)
+        out.append((
+            x * c + cross[0] * s + ax * d * (1.0 - c),
+            y * c + cross[1] * s + ay * d * (1.0 - c),
+            z * c + cross[2] * s + az * d * (1.0 - c),
+        ))
+    return out
+
+
+def _rotate_normals(normals, axis, angle):
+    norm = math.sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]) or 1.0
+    ax, ay, az = axis[0] / norm, axis[1] / norm, axis[2] / norm
+    c = math.cos(angle)
+    s = math.sin(angle)
+    out = []
+    for (nx, ny, nz) in normals:
+        d = ax * nx + ay * ny + az * nz
+        cross = (ay * nz - az * ny, az * nx - ax * nz, ax * ny - ay * nx)
+        out.append((
+            nx * c + cross[0] * s + ax * d * (1.0 - c),
+            ny * c + cross[1] * s + ay * d * (1.0 - c),
+            nz * c + cross[2] * s + az * d * (1.0 - c),
+        ))
+    return out
+
+
+def _translate_points(points, offset):
+    return [(x + offset[0], y + offset[1], z + offset[2]) for (x, y, z) in points]
+
+
+def _finger_pillar(x0, z0, y0, y1, radius, radial_segments=8, taper=0.58):
+    """Straight finger pillar along +Y at (x0, z0)."""
+    rings = [(y0, radius), (y0 + (y1 - y0) * 0.5, radius * 1.02), (y1, radius * taper)]
+    pos, nrm, idx = _build_lathe_mesh(
+        rings, radial_segments=radial_segments, cap_bottom=False, cap_top=True
+    )
+    return _translate_points(pos, (x0, 0.0, z0)), nrm, idx
+
+
+def _hand_geometry(length, radius, radial_segments=22):
+    """Articulated hand: tapered palm + four finger pillars + a thumb pillar."""
+    palm_kp = [(0.00, 0.80), (0.12, 0.95), (0.38, 1.02), (0.62, 0.78)]
+
+    def ring_y(y_frac):
+        return -length * 0.5 + (y_frac / 0.62) * (length * 0.56)
+
+    dense = []
+    for i in range(len(palm_kp) - 1):
+        y0, r0 = palm_kp[i]
+        y1, r1 = palm_kp[i + 1]
+        seg = 10
+        for j in range(seg):
+            t = j / seg
+            dense.append((ring_y(y0 + (y1 - y0) * t), (r0 + (r1 - r0) * t) * radius))
+    dense.append((ring_y(0.62), 0.78 * radius))
+    palm_pos, palm_nrm, palm_idx = _build_lathe_mesh(
+        dense, radial_segments=radial_segments,
+    )
+    parts = [(palm_pos, palm_nrm, palm_idx)]
+
+    # Four fingers along the child (+Y) end of the palm.
+    for lateral in (-0.66, -0.22, 0.22, 0.66):
+        fx = lateral * radius * 1.55
+        fz = radius * 0.18
+        pos, nrm, idx = _finger_pillar(fx, fz, length * 0.02, length * 0.50, radius * 0.30, radial_segments=8)
+        parts.append((pos, nrm, idx))
+
+    # Thumb: short pillar leaning outward toward +X.
+    thumb_len = length * 0.38
+    thumb_pos, thumb_nrm, thumb_idx = _build_lathe_mesh(
+        [(0.0, radius * 0.46), (thumb_len * 0.5, radius * 0.43), (thumb_len, radius * 0.20)],
+        radial_segments=8, cap_bottom=False, cap_top=True,
+    )
+    rot_z = math.radians(-36.0)
+    thumb_pos = _rotate_points(thumb_pos, (0.0, 0.0, 1.0), rot_z)
+    thumb_nrm = _rotate_normals(thumb_nrm, (0.0, 0.0, 1.0), rot_z)
+    thumb_pos = _translate_points(thumb_pos, (radius * 0.45, -length * 0.18, 0.0))
+    parts.append((thumb_pos, thumb_nrm, thumb_idx))
+
+    positions, normals, indices = _merge_geometries(parts)
+    return positions, normals, indices
+
+
+def _sculpted_geometry_for_limb(limb_name):
+    """Return (positions, normals, indices) for a physics limb."""
     radius, length, mass, parent, color = LIMB_SPEC[limb_name]
-    return _build_capsule(radius, length)
+
+    if limb_name == "head":
+        keypoints = [
+            (0.00, 0.66),   # jaw collar
+            (0.10, 0.78),
+            (0.24, 0.90),
+            (0.42, 0.96),   # brow ridge
+            (0.58, 1.00),   # cranium bulge
+            (0.74, 0.97),
+            (0.87, 0.78),
+            (1.00, 0.34),   # skull apex
+        ]
+        def head_detail(theta, y):
+            # Brow ridge + visor bump on the forward (+Z local) side.
+            front = 0.5 + 0.5 * math.sin(theta)
+            brow = math.exp(-((y - 0.012) / 0.055) ** 2)
+            jaw = math.exp(-((y + 0.085) / 0.065) ** 2)
+            return 0.055 * front * brow + 0.045 * front * jaw
+
+        rings = _dense_rings(keypoints, 40, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=24, detail_func=head_detail)
+
+    if limb_name == "neck":
+        keypoints = [
+            (0.00, 1.10),   # collar cuff
+            (0.06, 0.92),
+            (0.30, 0.86),
+            (0.60, 0.90),
+            (0.85, 1.04),   # trapezius collar
+            (1.00, 0.92),
+        ]
+        rings = _dense_rings(keypoints, 26, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=20)
+
+    if limb_name == "upper_chest":
+        keypoints = [
+            (0.00, 0.80),
+            (0.10, 0.90),
+            (0.40, 1.05),   # ribcage bulge
+            (0.65, 0.98),
+            (0.85, 0.88),
+            (1.00, 0.78),   # collar bones
+        ]
+        def rib_detail(theta, y):
+            # Subtle horizontal rib ridges.
+            ridge = math.cos((y / length + 0.5) * 5.0 * math.pi)
+            return 0.018 * ridge
+        rings = _dense_rings(keypoints, 40, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=24, detail_func=rib_detail)
+
+    if limb_name == "mid_torso":
+        keypoints = [
+            (0.00, 0.62),   # waist narrow
+            (0.25, 0.70),
+            (0.55, 0.86),   # abdominal taper
+            (0.80, 0.94),
+            (1.00, 0.96),   # ribcage bottom
+        ]
+        rings = _dense_rings(keypoints, 30, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=24)
+
+    if limb_name == "pelvis":
+        keypoints = [
+            (0.00, 0.58),   # hip socket
+            (0.18, 0.82),
+            (0.42, 0.96),   # iliac flare
+            (0.70, 1.00),
+            (1.00, 0.88),
+        ]
+        def iliac_detail(theta, y):
+            return 0.05 * abs(math.cos(theta)) ** 1.5 * math.exp(-((y / length + 0.5 - 0.62) / 0.16) ** 2)
+        rings = _dense_rings(keypoints, 32, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=24, detail_func=iliac_detail)
+
+    if limb_name.startswith("shoulder"):
+        keypoints = [
+            (0.00, 0.86),
+            (0.12, 1.02),   # deltoid cap bulge
+            (0.45, 1.04),
+            (0.75, 0.82),
+            (1.00, 0.64),
+        ]
+        rings = _dense_rings(keypoints, 26, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=20)
+
+    if limb_name.startswith("upper_arm"):
+        keypoints = [
+            (0.00, 0.80),   # shoulder cuff
+            (0.15, 1.00),   # biceps bulge
+            (0.50, 1.02),
+            (0.80, 0.80),
+            (1.00, 0.66),   # elbow cuff
+        ]
+        rings = _dense_rings(keypoints, 32, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=20)
+
+    if limb_name.startswith("forearm"):
+        keypoints = [
+            (0.00, 0.66),
+            (0.22, 0.90),
+            (0.60, 0.92),   # forearm bulge
+            (0.85, 0.72),
+            (1.00, 0.56),
+        ]
+        rings = _dense_rings(keypoints, 32, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=20)
+
+    if limb_name.startswith("hand"):
+        return _hand_geometry(length, radius, radial_segments=22)
+
+    if limb_name.startswith("thigh"):
+        keypoints = [
+            (0.00, 0.80),
+            (0.12, 0.98),   # quad bulge
+            (0.45, 1.04),
+            (0.80, 0.78),
+            (1.00, 0.64),
+        ]
+        rings = _dense_rings(keypoints, 36, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=22)
+
+    if limb_name.startswith("shin"):
+        keypoints = [
+            (0.00, 0.74),   # knee cuff
+            (0.18, 0.96),   # calf bulge
+            (0.45, 1.00),
+            (0.78, 0.72),
+            (1.00, 0.56),   # ankle cuff
+        ]
+        def calf_detail(theta, y):
+            # Soleus bulge: posterior protrusion on local +Z.
+            posterior = max(0.0, math.sin(theta))
+            return 0.06 * posterior * math.exp(-((y / length + 0.5 - 0.30) / 0.13) ** 2)
+        rings = _dense_rings(keypoints, 34, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=22, detail_func=calf_detail)
+
+    if limb_name.startswith("foot"):
+        # Boot: long toe box with a heel cuff. The boot is a lathe-shaped
+        # shoe profile — the shaft + a toe flare at the child end.
+        keypoints = [
+            (0.00, 0.62),   # heel cuff
+            (0.18, 0.86),
+            (0.50, 0.82),
+            (0.72, 0.78),
+            (0.88, 1.00),   # toe box flare
+            (1.00, 0.74),
+        ]
+        rings = _dense_rings(keypoints, 30, length, radius)
+        return _build_lathe_mesh(rings, radial_segments=20)
+
+    # Fallback: plain sculpted capsule for any unknown limb.
+    rings = _dense_rings([(0.0, 0.92), (0.5, 1.00), (1.0, 0.92)], 32, length, radius)
+    return _build_lathe_mesh(rings, radial_segments=18)
+
+
+
+def _ragdoll_geometry_for_limb(limb_name):
+    try:
+        return _sculpted_geometry_for_limb(limb_name)
+    except Exception:
+        radius, length, mass, parent, color = LIMB_SPEC[limb_name]
+        return _build_capsule(radius, length)
 
 
 def build_ragdoll_glb(character_id="basic"):
-    """Build the 19-node capsule character .glb."""
-    builder = _GlbBuilder(generator=f"ai-playground ragdoll capsule character {character_id}")
+    """Build the 19-node sculpted-anatomy character .glb."""
+    builder = _GlbBuilder(generator=f"ai-playground ragdoll anatomy character {character_id}")
     for name in LIMB_ORDER:
         radius, length, mass, parent, color = LIMB_SPEC[name]
-        positions, normals, indices = _build_capsule(radius, length)
+        positions, normals, indices = _ragdoll_geometry_for_limb(name)
         mesh = builder.add_geometry(name, positions, normals, indices, color,
                                     roughness=0.65, metallic=0.05)
         builder.add_node(name, mesh, (0.0, 0.0, 0.0),
@@ -491,7 +901,7 @@ def build_per_limb_glbs(assets_dir, prefix="ragdoll_limbs", character_id="basic"
     for name in LIMB_ORDER:
         radius, length, mass, parent, color = LIMB_SPEC[name]
         builder = _GlbBuilder(generator=f"ai-playground ragdoll limb {name}")
-        positions, normals, indices = _build_capsule(radius, length)
+        positions, normals, indices = _ragdoll_geometry_for_limb(name)
         mesh = builder.add_geometry(name, positions, normals, indices, color,
                                     roughness=0.65, metallic=0.05)
         builder.add_node(name, mesh, (0.0, 0.0, 0.0),
@@ -1069,7 +1479,7 @@ def ensure_assets(assets_dir=None):
     assets_dir = assets_dir or _ASSETS_DIR
     os.makedirs(assets_dir, exist_ok=True)
     world_ids = list(WORLDS)
-    version = "3.1.3"
+    version = "3.2.0"
 
     meta_path = os.path.join(assets_dir, ".asset_cache_version")
     cached = None

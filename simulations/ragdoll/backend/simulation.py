@@ -6,6 +6,7 @@ swaps the latest immutable snapshot — HTTP reads never touch the physics
 thread or hold locks, and network polling can never stall the solver.
 """
 
+import queue
 import threading
 import time
 
@@ -20,7 +21,7 @@ from simulations.ragdoll.backend.physics import Physics, clamp_preset
 
 MIN_SPEED = 0.25
 MAX_SPEED = 2.0
-_LOOP_TICK_HZ = 60.0
+_LOOP_TICK_HZ = 90.0
 _MAX_STEPS_PER_TICK = 12
 
 # Control state is mutable under state_lock; reads of `_latest_snapshot` are
@@ -29,6 +30,68 @@ ragdoll_state = {"paused": False, "speed": 1.0}
 state_lock = threading.RLock()
 
 _latest_snapshot = None
+
+# SSE subscriber registry. Each connection gets a bounded queue; the loop
+# publishes every frame that differs from the last published one, so idle
+# states emit nothing (no duplicate ticks) and flight frames stay monotonic.
+_stream_subscribers = []
+_stream_lock = threading.Lock()
+_last_published_signature = None
+
+
+def _snapshot_signature(snapshot):
+    return (
+        snapshot["sim_time"],
+        snapshot["launched"],
+        snapshot["settled"],
+        snapshot["paused"],
+        snapshot["speed"],
+        snapshot["world_id"],
+        snapshot["ragdoll_id"],
+    )
+
+
+def subscribe_stream(q):
+    with _stream_lock:
+        if q not in _stream_subscribers:
+            _stream_subscribers.append(q)
+    return q
+
+
+def unsubscribe_stream(q):
+    with _stream_lock:
+        try:
+            _stream_subscribers.remove(q)
+        except ValueError:
+            pass
+
+
+def publish_frame(snapshot, force=False):
+    """Fan a fresh snapshot out to every SSE subscriber.
+
+    Frames are only published when something meaningful changed — identical
+    repeated snapshots (idle states) are dropped, so flight frames are strictly
+    monotonic in sim_time and duplicate-free.
+    """
+    global _last_published_signature
+    if snapshot is None:
+        return
+    signature = _snapshot_signature(snapshot)
+    if not force and signature == _last_published_signature:
+        return
+    _last_published_signature = signature
+    with _stream_lock:
+        subs = list(_stream_subscribers)
+    for q in subs:
+        try:
+            q.put_nowait(snapshot)
+        except queue.Full:
+            # Slow consumer: drop the oldest frame so the hint stays fresh.
+            try:
+                q.get_nowait()
+                q.put_nowait(snapshot)
+            except Exception:
+                pass
 
 
 def get_snapshot():
@@ -245,6 +308,7 @@ ragdoll_sim = RagdollSim()
 def _publish_snapshot():
     global _latest_snapshot
     _latest_snapshot = ragdoll_sim.serialize_state()
+    publish_frame(_latest_snapshot, force=True)
 
 
 def set_world(world_id):
@@ -270,6 +334,7 @@ def reset_state():
         # Publish a fresh snapshot immediately so a GET right after the
         # reset never returns pre-reset state.
         _latest_snapshot = ragdoll_sim.serialize_state()
+        publish_frame(_latest_snapshot, force=True)
 
 
 def simulation_loop():
@@ -290,3 +355,4 @@ def simulation_loop():
                     ragdoll_sim.advance(dt * ragdoll_state["speed"])
             snapshot = ragdoll_sim.serialize_state()
             _latest_snapshot = snapshot
+            publish_frame(snapshot)
