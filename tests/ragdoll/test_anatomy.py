@@ -116,10 +116,13 @@ class TestHospitalBill:
         bill = build_hospital_bill(ANATOMICAL_BONES, records)
         line_total = sum(item['cost'] for item in bill['line_items'])
         assert bill['total_hospital_cost'] == (
-            bill['diagnostics'] + line_total + bill['stay_fee']
+            bill['diagnostics'] + line_total + bill['therapy_cost'] + bill['stay_fee']
         )
         assert bill['injured_count'] == len(bill['line_items'])
         assert bill['line_item_count'] == bill['injured_count']
+        # Grand total must equal the sum of the 5 billing categories.
+        category_total = sum(cat['subtotal'] for cat in bill['categories'])
+        assert bill['total_hospital_cost'] == category_total
 
     def test_line_items_carry_region_grade_and_procedure(self):
         records = {'femur_shaft_l': _record('displaced', 42.0)}

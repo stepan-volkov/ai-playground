@@ -47,16 +47,31 @@ CONTACT_FLEXION_DAMPING = 4.0
 
 # Joint angle limits are expressed as the angle between the parent edge
 # (joint -> parent) and the child edge (joint -> child), in radians.
+# A straight limb sits at ~pi (parent and child edges point opposite ways);
+# flexion rotates the child back toward the parent, shrinking the angle.
+#  — Elbows: 0 deg straight .. 145 deg flexed  (35 deg .. 180 deg)
+#  — Knees : 0 deg straight .. 135 deg flexed, zero backward hyperextension
+#             (45 deg .. 180 deg)
+#  — Shoulders/hips: anatomical ball-and-socket cones (wide range, no
+#    hyperextension past the socket surface)
+#  — Spine segments: generous flexion cones so the torso can flex through
+#    its macro nodes (C1-C7 / T1-T12 / L1-L5 are tracked per-bone in
+#    bones.py; these macro limits keep the stacked segments coherent)
 JOINT_ANGLE_LIMITS = [
     ("neck", "upper_chest", "head", 0.5, math.pi),
-    ("shoulder_l", "upper_chest", "upper_arm_l", 0.1, math.pi + 0.7),
-    ("shoulder_r", "upper_chest", "upper_arm_r", 0.1, math.pi + 0.7),
-    ("upper_arm_l", "shoulder_l", "forearm_l", 0.35, math.pi),
-    ("upper_arm_r", "shoulder_r", "forearm_r", 0.35, math.pi),
+    # multi-segment spine flexibility (thoracic / lumbar / pelvis)
+    ("upper_chest", "neck", "mid_torso", 0.60, math.pi),
+    ("mid_torso", "upper_chest", "pelvis", 0.60, math.pi),
+    ("shoulder_l", "upper_chest", "upper_arm_l", 0.10, math.pi + 0.70),
+    ("shoulder_r", "upper_chest", "upper_arm_r", 0.10, math.pi + 0.70),
+    ("upper_arm_l", "shoulder_l", "forearm_l", math.radians(35.0), math.pi),
+    ("upper_arm_r", "shoulder_r", "forearm_r", math.radians(35.0), math.pi),
     ("forearm_l", "upper_arm_l", "hand_l", 0.05, math.pi),
     ("forearm_r", "upper_arm_r", "hand_r", 0.05, math.pi),
-    ("thigh_l", "pelvis", "shin_l", 0.35, math.pi),
-    ("thigh_r", "pelvis", "shin_r", 0.35, math.pi),
+    ("pelvis", "mid_torso", "thigh_l", 0.55, math.pi),
+    ("pelvis", "mid_torso", "thigh_r", 0.55, math.pi),
+    ("thigh_l", "pelvis", "shin_l", math.radians(45.0), math.pi),
+    ("thigh_r", "pelvis", "shin_r", math.radians(45.0), math.pi),
     ("shin_l", "thigh_l", "foot_l", 0.05, math.pi),
     ("shin_r", "thigh_r", "foot_r", 0.05, math.pi),
 ]
@@ -266,3 +281,98 @@ def spawn_positions():
         "foot_l": foot_l,
         "foot_r": foot_r,
     }
+
+# ---------------------------------------------------------------------------
+# Differential launch impulse model (natural freefall tumble)
+# ---------------------------------------------------------------------------
+# At slingshot release every macro-limb gets its own relative velocity on
+# top of the shared launch velocity: the pelvis and torso ride the launch
+# line while extremities whip forward/backward to produce a pitch torque
+# (nose-down / cartwheel) and a slight asymmetric roll spin.
+LAUNCH_PITCH_TIP_FACTOR = 0.035   # +y extra velocity per meter of height above CM
+LAUNCH_LATERAL_ASYM = 0.22        # extra z/x impulse asymmetry (rad/s-ish)
+LAUNCH_Tumble_SPIN = 1.9          # extra pitch spin impulse at release (rad/s)
+# Per-limb relative release velocities (m/s), relative to the shared launch.
+# Legs trail behind, arms whip upward/outward in the slipstream.
+LAUNCH_LIMB_IMPULSE = {
+    "head":     ( 0.00,  0.55, -0.35),
+    "neck":     ( 0.00,  0.50, -0.30),
+    "upper_chest": ( 0.00, 0.45, -0.28),
+    "mid_torso":   ( 0.00, 0.40, -0.24),
+    "pelvis":      ( 0.00, 0.05, -0.10),
+    "shoulder_l":  (-0.55, 0.60, -0.30),
+    "shoulder_r":  ( 0.55, 0.60, -0.30),
+    "upper_arm_l": (-0.85, 0.95, -0.45),
+    "upper_arm_r": ( 0.85, 0.95, -0.45),
+    "forearm_l":   (-1.00, 1.25, -0.55),
+    "forearm_r":   ( 1.00, 1.25, -0.55),
+    "hand_l":      (-1.15, 1.55, -0.65),
+    "hand_r":      ( 1.15, 1.55, -0.65),
+    "thigh_l":     (-0.15, -0.55, -0.95),
+    "thigh_r":     ( 0.15, -0.55, -0.95),
+    "shin_l":      (-0.15, -0.80, -1.25),
+    "shin_r":      ( 0.15, -0.80, -1.25),
+    "foot_l":      (-0.15, -0.95, -1.55),
+    "foot_r":      ( 0.15, -0.95, -1.55),
+}
+# Extra pitch spin (about +X) applied so the body cartwheels on release.
+LAUNCH_PITCH_SPIN_RADS = 1.5
+# Asymmetric yaw/roll spin about the body long axis (slight tumble).
+LAUNCH_ASYM_SPIN_RADS = 0.5
+
+# ---------------------------------------------------------------------------
+# Per-limb aerodynamic drag (cross-section-scaled). Full-body drag uses the
+# shared DRAG_COEFFICIENT; limbs get a coefficient proportional to the
+# macro-limb's effective cross-section (larger limbs couple harder).
+# ---------------------------------------------------------------------------
+NODE_DRAG = {
+    "head": 0.028, "neck": 0.006,
+    "upper_chest": 0.075, "mid_torso": 0.085, "pelvis": 0.060,
+    "shoulder_l": 0.012, "shoulder_r": 0.012,
+    "upper_arm_l": 0.020, "upper_arm_r": 0.020,
+    "forearm_l": 0.016, "forearm_r": 0.016,
+    "hand_l": 0.010, "hand_r": 0.010,
+    "thigh_l": 0.048, "thigh_r": 0.048,
+    "shin_l": 0.036, "shin_r": 0.036,
+    "foot_l": 0.014, "foot_r": 0.014,
+}
+# Limbs with bigger cross-sections also gain a small mass-scaled lift: scale
+# applied to the *differential* launch impulse so heavy limbs whip a little
+# less. (Dimensionless; 1.0 = no change.)
+NODE_LAUNCH_RESPONSE = {
+    "head": 1.15, "neck": 1.0, "upper_chest": 0.85, "mid_torso": 0.85, "pelvis": 1.0,
+    "shoulder_l": 1.1, "shoulder_r": 1.1,
+    "upper_arm_l": 1.2, "upper_arm_r": 1.2,
+    "forearm_l": 1.25, "forearm_r": 1.25,
+    "hand_l": 1.3, "hand_r": 1.3,
+    "thigh_l": 0.8, "thigh_r": 0.8,
+    "shin_l": 0.9, "shin_r": 0.9,
+    "foot_l": 1.1, "foot_r": 1.1,
+}
+
+# ---------------------------------------------------------------------------
+# Bullet-Time cinematic pacing. The backend physics ticker drives an
+# authoritative time-scale; the viewer renders the slowed world.
+# ---------------------------------------------------------------------------
+SLOWMO_FACTOR = 0.22          # post-impact slow-mo dip
+SLOWMO_DURATION_SEC = 0.30    # 0.30 s of drama at 0.22x
+BULLET_FACTOR = 0.12          # final-impact finale
+BULLET_DURATION_SEC = 1.8     # 1.8 s bullet-time finale
+BULLET_RAMP_SEC = 0.9         # ramp back to 1.0x over the second half
+SLOWMO_MIN_G = 18.0           # peak G that triggers an obstacle slow-mo pulse
+FINAL_IMPACT_G = 35.0         # peak G that triggers the final-impact finale
+FINAL_IMPACT_SPEED = 13.0     # m/s ground/obstacle slam that triggers the finale
+
+# ---------------------------------------------------------------------------
+# Crash combo / impact-event bookkeeping
+# ---------------------------------------------------------------------------
+COMBO_WINDOW_SEC = 0.55       # impacts inside this window chain multipliers
+MAX_COMBO_MULTIPLIER = 4.0    # 2x / 3x / 4x chain
+IMPACT_EVENT_MAX = 48         # cap on the live event stream
+COAST_DECAY_SEC = 4.0          # time after launch while combo can build
+
+# Abrasion (road-rash/scuff) accumulation — tangential slide speed threshold.
+ABRASION_MIN_SPEED = 3.5      # m/s; sliding slower does not scuff
+ABRASION_RATE = 0.011         # abrasion per meter of slide (0..1 scale)
+BRUISE_PER_G = 0.022          # bruise intensity gain per peak-G unit
+MAX_EVENT_POSITIONS = 4       # stored hit coordinates per macro-limb

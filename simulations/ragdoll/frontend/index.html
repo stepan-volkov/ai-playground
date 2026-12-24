@@ -2,254 +2,130 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#0e1320">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ccircle cx=%2250%22 cy=%2222%22 r=%2218%22 fill=%22%23E8B4B8%22/%3E%3Cpath d=%22M50 40 L50 70 M50 50 L22 62 M50 50 L78 62 M50 70 L28 94 M50 70 L72 94%22 stroke=%22%23FCD34D%22 stroke-width=%2212%22 stroke-linecap=%22round%22 fill=%22none%22/%3E%3C/svg%3E">
     <title>Ragdoll Launch &amp; Fall — 3D Arena Trauma Sim</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        html, body { height: 100%; }
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: #0e1320;
-            color: #e6e9f0;
-            overflow: hidden;
-        }
-        #app { position: fixed; inset: 0; }
-        canvas#webgl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-
-        .panel {
-            position: absolute;
-            background: rgba(10, 14, 24, 0.82);
-            backdrop-filter: blur(10px);
-            border: 1px solid rgba(255, 255, 255, 0.16);
-            border-radius: 12px;
-            padding: 14px 16px;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
-        }
-
-        /* ---- Top HUD ---- */
-        #hud-top { top: 16px; left: 16px; pointer-events: none; }
-        .hud-title { font-size: 15px; font-weight: 700; letter-spacing: 0.4px; color: #FCD34D; margin-bottom: 6px; }
-        .hud-status { display: flex; gap: 8px; align-items: center; font-size: 12px; color: #b6c1d4; }
-        .pill {
-            display: inline-block; padding: 2px 10px; border-radius: 999px;
-            font-size: 11px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase;
-        }
-        .pill.pre { background: rgba(252, 211, 77, 0.18); color: #FCD34D; border: 1px solid rgba(252, 211, 77, 0.45); }
-        .pill.flight { background: rgba(96, 165, 250, 0.18); color: #93C5FD; border: 1px solid rgba(96, 165, 250, 0.45); }
-        .pill.settled { background: rgba(74, 222, 128, 0.18); color: #86EFAC; border: 1px solid rgba(74, 222, 128, 0.45); }
-        .pill.paused { background: rgba(248, 113, 113, 0.18); color: #FDA4AF; border: 1px solid rgba(248, 113, 113, 0.45); }
-
-        /* ---- Launcher controls ---- */
-        #controls { top: 76px; left: 16px; width: 288px; pointer-events: auto; max-height: calc(100vh - 96px); overflow-y: auto; }
-        #controls h3, #telemetry h3, #report-card h3 {
-            font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase;
-            color: #FCD34D; margin-bottom: 10px;
-        }
-        .control-group { margin-bottom: 11px; }
-        select {
-            width: 100%; font: inherit; font-size: 12px; color: #e6e9f0;
-            background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.22);
-            border-radius: 8px; padding: 6px 8px; outline: none; cursor: pointer;
-        }
-        .select-label { font-size: 10px; letter-spacing: 0.8px; text-transform: uppercase; color: #8d98ad; margin-bottom: 4px; }
-
-        .buttons { display: flex; gap: 8px; margin-top: 4px; }
-        button {
-            font: inherit; font-size: 13px; font-weight: 700; color: #0e1320;
-            background: #FCD34D; border: none; border-radius: 9px;
-            padding: 10px 14px; cursor: pointer; transition: transform 0.06s ease, box-shadow 0.06s ease;
-            flex: 1;
-        }
-        button:hover { box-shadow: 0 4px 14px rgba(252, 211, 77, 0.35); }
-        button:active { transform: scale(0.97); }
-        button.ghost {
-            background: rgba(255, 255, 255, 0.08); color: #e6e9f0;
-            border: 1px solid rgba(255, 255, 255, 0.24); flex: 0 0 auto;
-            font-weight: 600;
-        }
-        button.toggle { background: rgba(103, 232, 249, 0.15); color: #67E8F9; border: 1px solid rgba(103, 232, 249, 0.45); }
-        button.toggle.active { background: rgba(103, 232, 249, 0.28); box-shadow: 0 0 12px rgba(103, 232, 249, 0.35); }
-        .seg { display: flex; gap: 6px; margin-bottom: 8px; }
-        .seg button { flex: 1; padding: 7px 0; font-size: 11px; border-radius: 8px; background: rgba(255,255,255,0.08); color: #e6e9f0; border: 1px solid rgba(255,255,255,0.22); font-weight: 600; }
-        .seg button.active { background: #FCD34D; color: #0e1320; border-color: #FCD34D; }
-
-        .sling-hint {
-            font-size: 12px; color: #d4dae6; line-height: 1.55;
-            border: 1px dashed rgba(252, 211, 77, 0.35); border-radius: 8px;
-            padding: 8px 10px; background: rgba(252, 211, 77, 0.06); margin-bottom: 10px;
-        }
-        .kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 7px; font-size: 11px; font-weight: 600; background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.25); border-radius: 5px; color: #e6e9f0; }
-
-        /* ---- Telemetry ---- */
-        #telemetry { bottom: 16px; left: 16px; width: 300px; pointer-events: auto; }
-        .telemetry-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 14px; }
-        .tel-key { font-size: 9px; letter-spacing: 0.8px; color: #8d98ad; text-transform: uppercase; }
-        .tel-val { font-size: 14px; font-variant-numeric: tabular-nums; color: #e6e9f0; font-weight: 600; }
-        .tel-val.small { font-size: 12px; color: #b6c1d4; font-weight: 500; }
-
-        /* ---- Status bar ---- */
-        #status-bar { position: absolute; bottom: 16px; right: 16px; display: flex; gap: 10px; align-items: center; pointer-events: none; }
-        #fps {
-            position: static; background: rgba(10, 14, 24, 0.82); border: 1px solid rgba(255,255,255,0.16);
-            border-radius: 999px; padding: 6px 14px; color: #86EFAC; font-weight: 700; font-size: 13px;
-            backdrop-filter: blur(10px); box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
-            font-variant-numeric: tabular-nums; z-index: 2;
-        }
-        .hint { color: #8d98ad; font-size: 11px; max-width: 300px; text-align: right; line-height: 1.5; }
-
-        /* ---- Damage report card ---- */
-        #report-card {
-            top: 76px; right: 16px; width: 380px;
-            max-height: calc(100vh - 96px);
-            display: flex; flex-direction: column;
-            pointer-events: auto;
-            transform: translateX(0); transition: transform 0.25s ease, opacity 0.25s ease;
-        }
-        #report-card.hidden { transform: translateX(calc(100% + 24px)); opacity: 0; pointer-events: none; }
-        #report-card h3 { margin-bottom: 6px; }
-        #report-summary { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-        .chip {
-            font-size: 10px; font-weight: 700; padding: 4px 8px; border-radius: 6px;
-            background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); color: #d4dae6;
-        }
-        .chip b { color: #FCD34D; }
-
-        /* Hospital invoice summary */
-        #report-invoice {
-            background: rgba(74, 222, 128, 0.07);
-            border: 1px solid rgba(74, 222, 128, 0.35);
-            border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
-        }
-        #report-invoice .invoice-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 4px; }
-        #report-invoice .invoice-head .label { font-size: 10px; letter-spacing: 1.4px; color: #86EFAC; text-transform: uppercase; font-weight: 700; }
-        #report-invoice .invoice-head .total { font-size: 20px; font-weight: 800; color: #86EFAC; font-variant-numeric: tabular-nums; }
-        #report-invoice .invoice-meta { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 8px; }
-        #report-invoice .invoice-meta .chip { font-size: 9px; }
-        #report-invoice .invoice-note { font-size: 9.5px; color: #8d98ad; line-height: 1.45; margin-bottom: 6px; }
-        #report-invoice button { width: 100%; font-size: 11px; padding: 8px 10px; background: #4CAF50; color: #0b1610; }
-
-        #report-scroll { overflow-y: auto; flex: 1; min-height: 0; padding-right: 4px; }
-        #report-body { display: flex; gap: 10px; align-items: flex-start; }
-        #body-diagram { flex: 0 0 140px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.10); border-radius: 10px; }
-        #body-diagram svg { display: block; width: 100%; height: auto; }
-        .bone-dot { stroke: #0e1320; stroke-width: 1.2; cursor: pointer; transition: opacity 0.15s; }
-        .bone-dot:hover, .bone-dot.selected { stroke: #fff; stroke-width: 2.2; }
-        #report-detail { flex: 1; min-width: 0; font-size: 11px; line-height: 1.55; color: #c8cfdd; }
-        #report-detail .empty { color: #8d98ad; font-style: italic; }
-        #report-detail h4 { font-size: 12px; color: #FCD34D; margin-bottom: 4px; }
-        #report-detail .row { display: flex; justify-content: space-between; gap: 6px; border-bottom: 1px dashed rgba(255,255,255,0.12); padding: 2px 0; }
-        #report-detail .row .k { color: #8d98ad; }
-        #report-detail .grade-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; margin-bottom: 4px; }
-        #report-detail .cost { font-weight: 700; color: #86EFAC; }
-        #report-detail .timeline-entry { font-size: 10px; border-left: 2px solid rgba(252,211,77,0.4); padding: 3px 8px; margin: 4px 0; line-height: 1.5; color: #b6c1d4; }
-        #report-detail .timeline-entry .t { color: #FCD34D; font-weight: 700; }
-        #report-detail .timeline-entry .bone { color: #e6e9f0; }
-        .timeline-title { font-size: 10px; letter-spacing: 1px; color: #8d98ad; text-transform: uppercase; margin: 8px 0 4px; }
-
-        /* ---- Loading overlay ---- */
-        #loading-overlay {
-            position: fixed; inset: 0; background: rgba(6, 9, 16, 0.92);
-            display: flex; flex-direction: column; align-items: center; justify-content: center;
-            gap: 18px; z-index: 10; transition: opacity 0.3s ease;
-        }
-        #loading-overlay.hidden { opacity: 0; pointer-events: none; }
-        .spinner { width: 44px; height: 44px; border-radius: 50%; border: 4px solid rgba(252, 211, 77, 0.25); border-top-color: #FCD34D; animation: spin 0.9s linear infinite; }
-        @keyframes spin { to { transform: rotate(360deg); } }
-        #loading-text { font-size: 15px; color: #e6e9f0; }
-        #loading-error { color: #fca5a5; font-size: 13px; max-width: 30rem; text-align: center; line-height: 1.5; }
-
-        ::-webkit-scrollbar { width: 8px; }
-        ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 4px; }
-        ::-webkit-scrollbar-track { background: transparent; }
-
-        @media (max-width: 1100px) {
-            #report-card { width: 300px; right: 8px; }
-            #controls { width: 252px; }
-        }
-    </style>
+    <link rel="stylesheet" href="/ragdoll/frontend/src/hud.css">
 </head>
 <body>
     <div id="app">
-        <canvas id="webgl" aria-label="3D ragdoll simulation view"></canvas>
+        <canvas id="webgl"></canvas>
 
-        <div id="hud-top" class="panel">
-            <div class="hud-title">Ragdoll · Launch &amp; Fall</div>
-            <div class="hud-status">
-                <span id="status-pill" class="pill pre">Aim</span>
-                <span id="status-text">Drag the ragdoll in the slingshot</span>
+        <!-- cinematic overlays -->
+        <div id="desaturate" aria-hidden="true"></div>
+        <div id="vignette" aria-hidden="true"></div>
+        <div id="floating-labels" aria-hidden="true"></div>
+
+        <!-- left edge pill stack (menu / arena) -->
+        <div class="hud-dock-left" id="dock-left">
+            <button class="hud-pill" id="pill-arena" aria-expanded="false" aria-controls="drawer-arena">
+                <span class="pill-icon" aria-hidden="true">🎯</span><span>Arena</span>
+            </button>
+            <button class="hud-pill" id="pill-telemetry" aria-expanded="false" aria-controls="drawer-telemetry">
+                <span class="pill-icon" aria-hidden="true">📊</span><span>Telemetry</span>
+            </button>
+            <button class="hud-pill" id="pill-bill" aria-expanded="false" aria-controls="hospital-sheet">
+                <span class="pill-icon" aria-hidden="true">🏥</span><span>Hospital Bill</span><span class="pill-badge" id="pill-bill-badge">0</span>
+            </button>
+        </div>
+
+        <!-- right edge stack (brand + fps) -->
+        <div class="hud-dock" id="dock-right">
+            <div class="hud-pill" style="cursor:default;" aria-hidden="true"><span class="pill-icon">💥</span><span>Ragdoll</span></div>
+            <div class="fps-row">
+                <div id="fps" title="Render FPS">-- FPS</div>
+                <div id="signal-dot" class="signal-dot unknown" title="Network" aria-hidden="true"></div>
             </div>
         </div>
 
-        <div id="controls" class="panel">
-            <h3>Launcher</h3>
-            <div class="control-group">
-                <div class="select-label">Arena</div>
-                <select id="world-select" aria-label="Arena preset">
-                    <option value="mega_staircase">Mega Staircase &amp; Ramp Canyon</option>
-                    <option value="wall_gauntlet">Breakable Wall &amp; Crate Gauntlet</option>
-                    <option value="pendulum_gauntlet">Pendulum &amp; Sweeper Gauntlet</option>
-                </select>
-            </div>
-            <div class="sling-hint">
-                Drag the ragdoll back in the <b>slingshot</b> — release to launch. The dotted arc shows the predicted path.
-            </div>
-            <div class="seg" role="group" aria-label="Simulation speed">
-                <button id="speed-25" type="button" data-speed="0.25" aria-label="Slow motion">0.25x</button>
-                <button id="speed-100" class="active" type="button" data-speed="1.0" aria-label="Full speed">1.0x</button>
+        <!-- left drawer: launch controls -->
+        <section class="drawer drawer-menu hidden" id="drawer-arena" aria-label="Launcher controls">
+            <h3>Arena &amp; Launch</h3>
+            <div class="sling-hint"><b>Drag the ragdoll</b> back to coil the bands — release to launch. <b>Drag anywhere else</b> to orbit the camera.</div>
+            <label class="select-label" for="world-select">Arena</label>
+            <select id="world-select"></select>
+            <label class="select-label">Sim speed</label>
+            <div class="seg" role="group" aria-label="Sim speed">
+                <button data-speed="0.25">0.25×</button>
+                <button data-speed="0.5">0.5×</button>
+                <button data-speed="1.0" class="active">1×</button>
+                <button data-speed="2.0">2×</button>
             </div>
             <div class="buttons">
-                <button id="reset-slingshot-btn" type="button">Reload Slingshot&nbsp;<span class="kbd">R</span></button>
-                <button id="xray-btn" class="toggle" type="button" aria-pressed="false">X-Ray</button>
-                <button id="report-btn" class="toggle" type="button" aria-pressed="false">Report</button>
+                <button id="reset-slingshot-btn" class="primary" aria-label="Reset slingshot">Reload</button>
+                <button id="xray-btn" class="toggle" aria-pressed="false" aria-label="Toggle X-Ray skeleton">X-Ray</button>
             </div>
-        </div>
+            <div class="sling-hint" style="margin:10px 0 0; border-style:solid; border-color:rgba(103,232,249,0.3); background:rgba(103,232,249,0.06);">
+                <span class="kbd">R</span> reload &nbsp;·&nbsp; <span class="kbd">X</span> x-ray
+            </div>
+        </section>
 
-        <div id="telemetry" class="panel">
+        <!-- left drawer: telemetry -->
+        <section class="drawer drawer-telemetry hidden" id="drawer-telemetry" aria-label="Telemetry">
             <h3>Telemetry</h3>
             <div class="telemetry-grid">
-                <div><div class="tel-key">Mid-body</div><div class="tel-val small" id="tl-cm">—</div></div>
+                <div><div class="tel-key">COM</div><div class="tel-val small" id="tl-cm">—</div></div>
                 <div><div class="tel-key">Speed</div><div class="tel-val" id="tl-speed">—</div></div>
                 <div><div class="tel-key">Max height</div><div class="tel-val" id="tl-maxh">—</div></div>
                 <div><div class="tel-key">Distance</div><div class="tel-val" id="tl-dist">—</div></div>
-                <div><div class="tel-key">Peak impact</div><div class="tel-val" id="tl-impact">—</div></div>
-                <div><div class="tel-key">Hits</div><div class="tel-val" id="tl-hits">—</div></div>
+                <div><div class="tel-key">Impact</div><div class="tel-val warn" id="tl-impact">—</div></div>
+                <div><div class="tel-key">Hits</div><div class="tel-val accent" id="tl-hits">0</div></div>
+                <div><div class="tel-key">Ping</div><div class="tel-val small" id="tl-ping">—</div></div>
+                <div><div class="tel-key">Jitter</div><div class="tel-val small" id="tl-jitter">—</div></div>
+                <div><div class="tel-key">Buffer</div><div class="tel-val small" id="tl-buffer">—</div></div>
             </div>
-        </div>
+        </section>
 
-        <div id="report-card" class="panel hidden">
-            <h3>Post-Launch Damage Report</h3>
-            <div id="report-invoice">
-                <div class="invoice-head">
-                    <span class="label">Hospital Invoice</span>
-                    <span class="total" id="invoice-total">$0</span>
-                </div>
-                <div class="invoice-meta" id="invoice-meta"></div>
-                <div class="invoice-note" id="invoice-note"></div>
-                <button id="report-relaunch" type="button">Reload Slingshot</button>
-            </div>
-            <div id="report-summary"></div>
-            <div id="report-scroll">
-                <div id="report-body">
-                    <div id="body-diagram">
-                        <svg id="body-diagram-svg" viewBox="0 0 200 400" aria-label="Anatomical bone diagram"></svg>
-                    </div>
-                    <div id="report-detail"><div class="empty">Hover or click a bone…</div></div>
-                </div>
-            </div>
-        </div>
-
+        <!-- status pill bar -->
         <div id="status-bar">
-            <div class="hint">Drag to orbit · Scroll to zoom · <span class="kbd">X</span> X-Ray · <span class="kbd">R</span> Reload slingshot</div>
-            <div id="fps">— FPS</div>
+            <span id="status-pill" class="pill pre">Ready</span>
+            <span id="status-text">Drag the ragdoll in the slingshot to aim</span>
         </div>
 
-        <div id="loading-overlay">
-            <div class="spinner"></div>
-            <div id="loading-text">Loading 3D assets…</div>
+        <!-- hospital bill bottom-sheet / modal -->
+        <aside id="hospital-sheet" class="hidden" role="dialog" aria-modal="false" aria-label="Hospital trauma and billing statement">
+            <div class="sheet-handle" aria-hidden="true"></div>
+            <header class="sheet-head">
+                <h2>🏥 Hospital Trauma &amp; Billing Statement</h2>
+                <button id="sheet-close" class="sheet-close" aria-label="Close billing statement">✕</button>
+            </header>
+            <div class="sheet-totals">
+                <div class="sheet-total" id="sheet-total">$0</div>
+                <div class="sheet-total-sub" id="sheet-total-sub">Estimated hospital bill</div>
+            </div>
+            <div class="sheet-chips" id="sheet-chips"></div>
+            <div class="sheet-filters" id="sheet-filters" role="group" aria-label="Filter injuries">
+                <button data-filter="all" class="active">All Injuries</button>
+                <button data-filter="skeletal">Skeletal Fractures</button>
+                <button data-filter="soft_tissue">Soft Tissue &amp; Organ</button>
+                <button data-filter="cost">Highest Cost</button>
+            </div>
+            <div class="sheet-scroll" id="sheet-scroll">
+                <div id="sheet-categories"></div>
+                <details class="category-block" id="sheet-bodymap">
+                    <summary style="cursor:pointer; font-size:10px; letter-spacing:1px; text-transform:uppercase; color:#FCD34D; padding:8px 2px 4px;">Body map &amp; bone detail</summary>
+                    <div id="body-map-wrap">
+                        <svg id="body-diagram-svg" viewBox="0 0 200 400" role="img" aria-label="Body diagram of injured bones" style="display:block;margin:0 auto;max-height:300px;"></svg>
+                        <div id="report-summary" class="chip-row" style="display:flex; gap:6px; flex-wrap:wrap; justify-content:center; margin:8px 0;"></div>
+                        <div id="report-detail" style="max-height:200px; overflow-y:auto; padding:6px 4px 10px;"></div>
+                    </div>
+                </details>
+            </div>
+            <footer class="sheet-foot">
+                <button id="btn-reload-slingshot" class="btn-reload">Reload Slingshot (R)</button>
+                <button id="btn-toggle-xray" class="btn-xray">X-Ray Skeleton (X)</button>
+            </footer>
+        </aside>
+
+        <!-- loading overlay -->
+        <div id="loading-overlay" role="status" aria-live="polite">
+            <div class="spinner" aria-hidden="true"></div>
+            <div id="loading-text">Loading arena…</div>
             <div id="loading-error" hidden></div>
         </div>
     </div>
+
     <script src="/ragdoll/frontend/src/vendor/babylon.js"></script>
     <script src="/ragdoll/frontend/src/vendor/babylonjs.loaders.min.js"></script>
     <script src="/ragdoll/frontend/src/slingshot-math.js"></script>

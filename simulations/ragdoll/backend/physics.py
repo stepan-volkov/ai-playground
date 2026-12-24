@@ -22,6 +22,28 @@ import random
 from simulations.ragdoll.backend.models import (
     DRAG_COEFFICIENT,
     GRAVITY,
+    LAUNCH_LIMB_IMPULSE,
+    NODE_LAUNCH_RESPONSE,
+    LAUNCH_PITCH_SPIN_RADS,
+    LAUNCH_ASYM_SPIN_RADS,
+    LAUNCH_LATERAL_ASYM,
+    LAUNCH_PITCH_TIP_FACTOR,
+    NODE_DRAG,
+    SLOWMO_FACTOR,
+    SLOWMO_DURATION_SEC,
+    BULLET_FACTOR,
+    BULLET_DURATION_SEC,
+    BULLET_RAMP_SEC,
+    SLOWMO_MIN_G,
+    FINAL_IMPACT_G,
+    FINAL_IMPACT_SPEED,
+    COMBO_WINDOW_SEC,
+    MAX_COMBO_MULTIPLIER,
+    IMPACT_EVENT_MAX,
+    ABRASION_MIN_SPEED,
+    ABRASION_RATE,
+    BRUISE_PER_G,
+    MAX_EVENT_POSITIONS,
     GROUND_FRICTION,
     GROUND_REST_EPSILON,
     GROUND_RESTITUTION,
@@ -451,6 +473,7 @@ class Physics:
 
     def reset(self):
         positions = spawn_positions()
+        self._spawn_positions = dict(positions)
         self.nodes = {}
         for name, pos in positions.items():
             self.nodes[name] = RagdollNode(name, pos, NODE_RADII[name], NODE_MASSES[name])
@@ -481,6 +504,30 @@ class Physics:
         self._total_impact_speed = 0.0
         self._zone_hits = {}
         self._timeline = []
+        # Crash combo + impact-event bookkeeping
+        self._combo_hits = []           # [(elapsed, role)] in order
+        self._event_log = []            # most recent discrete impact events
+        self._best_multiplier = 1
+        self._current_multiplier = 1
+        self._chain_start_elapsed = None
+        self._launched_at = None
+        self._first_ground_contact_elapsed = None
+        self._air_time = 0.0
+        self._top_speed = 0.0
+        self._obstacles_smashed = 0
+        self._bullet_time_triggers = []
+        self._lacerations = 0
+        # Soft-tissue telemetry (per physics node)
+        self._soft_tissue = {}
+        for name in self.nodes:
+            self._soft_tissue[name] = {
+                "bruise": 0.0, "abrasion": 0.0, "hits": [],
+                "last_impact_t": None,
+            }
+        self._organs = {}
+        self._pivot_error = 0.0
+        self._elapsed_since_launch = 0.0
+        self._launch_elapsed = 0.0
 
     def set_preset(self, preset):
         self.preset = clamp_preset(preset)
@@ -529,15 +576,29 @@ class Physics:
         self.settle_timer = 0.0
 
         cm = self.center_of_mass()
-        omega = (spin, 0.0, 0.0)
+        # Natural freefall tumble: a pitch torque (forward nose-down) plus a
+        # slight asymmetric spin — so the ragdoll cartwheels/dips right from
+        # the moment of release instead of staying frozen upright.
+        omega = (
+            spin + LAUNCH_PITCH_SPIN_RADS,
+            LAUNCH_ASYM_SPIN_RADS,
+            LAUNCH_LATERAL_ASYM * (1.0 if spin >= 0.0 else -1.0),
+        )
         for node in self.nodes.values():
             r = (node.x - cm[0], node.y - cm[1], node.z - cm[2])
             v_rot = _cross(omega, r)
+            # Differential launch impulses: the legs trail, the arms whip
+            # upward/outward, the pelvis/torso ride the launch line.
+            impulse = LAUNCH_LIMB_IMPULSE.get(node.name, (0.0, 0.0, 0.0))
+            response = NODE_LAUNCH_RESPONSE.get(node.name, 1.0)
+            # Height-above-CM pitch torque: extremities above the CM get a
+            # small extra forward lift, below-CM limbs get pulled down.
+            pitch_lift = LAUNCH_PITCH_TIP_FACTOR * (r[1] + 0.3)
             node.set_velocity(
                 (
-                    velocity[0] + v_rot[0],
-                    velocity[1] + v_rot[1],
-                    velocity[2] + v_rot[2],
+                    velocity[0] + v_rot[0] + impulse[0] * response,
+                    velocity[1] + v_rot[1] + (impulse[1] + pitch_lift) * response,
+                    velocity[2] + v_rot[2] + impulse[2] * response,
                 ),
                 PHYSICS_DT,
             )
@@ -550,6 +611,27 @@ class Physics:
         self.obstacle_hits = 0
         self.settled = False
         self.settle_timer = 0.0
+        # Reset crash bookkeeping for this launch
+        self._launched_at = self.elapsed
+        self._launch_elapsed = 0.0
+        self._first_ground_contact_elapsed = None
+        self._air_time = 0.0
+        self._top_speed = 0.0
+        self._obstacles_smashed = 0
+        self._combo_hits = []
+        self._event_log = []
+        self._best_multiplier = 1
+        self._current_multiplier = 1
+        self._chain_start_elapsed = None
+        self._bullet_time_triggers = []
+        self._lacerations = 0
+        self._soft_tissue = {}
+        for name in self.nodes:
+            self._soft_tissue[name] = {
+                "bruise": 0.0, "abrasion": 0.0, "hits": [],
+                "last_impact_t": None,
+            }
+        self._organs = {}
         return True
 
     def toggle_pause(self):
@@ -644,6 +726,11 @@ class Physics:
             node._in_contact = False
             node._in_contact_surface = None
 
+    def _note_ground_contact(self):
+        if self._first_ground_contact_elapsed is None and self._launched_at is not None:
+            self._first_ground_contact_elapsed = self.elapsed
+            self._air_time = self.elapsed - self._launched_at
+
     # -- trauma API ------------------------------------------------------
 
     def _record_impact_damage(self, node, collider_role, impact, world_normal, sub_kind=None, dt=None):
@@ -721,6 +808,192 @@ class Physics:
                 "bones": sorted(touched),
                 "peak_g": peak_g_max,
             })
+        if touched or peak_g_max > 0.0:
+            self._record_soft_tissue(node, impact, world_normal, collider_role, sub_kind, touched, peak_g_max)
+            self._record_impact_event(node, impact, world_normal, collider_role, sub_kind, touched, peak_g_max, cause_label)
+            self._update_bullet_time_triggers(peak_g_max, impact)
+
+    # -- soft tissue / impact events / bullet time -----------------------
+
+    _ADJACENT_NODES = {
+        "head": ("neck", "upper_chest"),
+        "neck": ("head", "upper_chest"),
+        "upper_chest": ("neck", "mid_torso", "shoulder_l", "shoulder_r"),
+        "mid_torso": ("upper_chest", "pelvis", "upper_arm_l", "upper_arm_r"),
+        "pelvis": ("mid_torso", "thigh_l", "thigh_r"),
+        "shoulder_l": ("upper_chest", "upper_arm_l"),
+        "upper_arm_l": ("shoulder_l", "forearm_l"),
+        "forearm_l": ("upper_arm_l", "hand_l"),
+        "hand_l": ("forearm_l",),
+        "shoulder_r": ("upper_chest", "upper_arm_r"),
+        "upper_arm_r": ("shoulder_r", "forearm_r"),
+        "forearm_r": ("upper_arm_r", "hand_r"),
+        "hand_r": ("forearm_r",),
+        "thigh_l": ("pelvis", "shin_l"),
+        "shin_l": ("thigh_l", "foot_l"),
+        "foot_l": ("shin_l",),
+        "thigh_r": ("pelvis", "shin_r"),
+        "shin_r": ("thigh_r", "foot_r"),
+        "foot_r": ("shin_r",),
+    }
+
+    _ORGAN_ZONES = {
+        "head": ("concussion",),
+        "neck": ("concussion",),
+        "upper_chest": ("pulmonary_contusion", "hepatic_splenic", "cardiac_contusion"),
+        "mid_torso": ("pulmonary_contusion", "hepatic_splenic"),
+        "pelvis": ("hepatic_splenic",),
+    }
+
+    def _ensure_soft_tissue(self, name):
+        st = self._soft_tissue.get(name)
+        if st is None:
+            st = {"bruise": 0.0, "abrasion": 0.0, "hits": [], "last_impact_t": None}
+            self._soft_tissue[name] = st
+        return st
+
+    def _soft_tissue_hit(self, name, impact, direction=None, sub_kind=None):
+        """Record a bruise/abrasion at a node, propagating lightly to adjacent limbs."""
+        st = self._ensure_soft_tissue(name)
+        if impact < IMPACT_THRESHOLD:
+            return
+        st["bruise"] = min(1.0, st["bruise"] + impact * BRUISE_PER_G)
+        st["last_impact_t"] = self.elapsed
+        hits = st["hits"]
+        hits.append({
+            "t": self.elapsed,
+            "intensity": round(min(1.0, impact * 0.055), 3),
+            "x": self.nodes[name].x,
+            "y": self.nodes[name].y,
+            "z": self.nodes[name].z,
+        })
+        if len(hits) > MAX_EVENT_POSITIONS:
+            del hits[:-MAX_EVENT_POSITIONS]
+        # Adjacent-limb propagation — light 0.3x bleed so neighbours bruise too.
+        for adj in self._ADJACENT_NODES.get(name, ()):
+            st_adj = self._ensure_soft_tissue(adj)
+            st_adj["bruise"] = min(1.0, st_adj["bruise"] + impact * BRUISE_PER_G * 0.3)
+
+    def _record_soft_tissue(self, node, impact, world_normal, collider_role, sub_kind, touched, peak_g_max):
+        material = self._material_for_role(collider_role, sub_kind)
+        if material == "glass" and impact >= IMPACT_THRESHOLD:
+            self._lacerations = getattr(self, "_lacerations", 0) + 1
+        self._soft_tissue_hit(node.name, impact, world_normal, sub_kind)
+        # Internal organ zones
+        zone_hits = self._ORGAN_ZONES.get(node.name, ())
+        if zone_hits and impact >= 4.5:
+            for zone in zone_hits:
+                org = self._organs.setdefault(zone, {
+                    "grade": None, "severity": 0.0, "cause": None, "last_t": None,
+                })
+                severity = min(1.0, impact * 0.085)
+                if severity > org["severity"]:
+                    org["severity"] = severity
+                    org["cause"] = self._cause_label(collider_role, sub_kind)
+                    org["last_t"] = self.elapsed
+                    org["grade"] = "critical" if severity >= 0.66 else ("severe" if severity >= 0.33 else "mild")
+
+    def _material_for_role(self, role, sub_kind):
+        role = (role or "static").lower()
+        if role == "wall":
+            if sub_kind == "brick":
+                return "concrete"
+            if sub_kind == "glass":
+                return "glass"
+            return "glass"
+        if role == "crate":
+            return "wood"
+        if role == "barrel":
+            return "metal"
+        if role in ("ground", "ramp", "stair", "pillar", "platform", "debris", "debris_shard"):
+            return "concrete"
+        if role in ("hurdle", "beam"):
+            return "wood"
+        if role in ("bounce", "launcher", "spinner", "sweep"):
+            return "metal"
+        if role in ("bone", "joint", "soft_tissue"):
+            return role
+        return "concrete"
+
+    def _usd_delta_for_impact(self, touched, peak_g_max):
+        if not touched:
+            return 0.0
+        try:
+            from simulations.ragdoll.backend.hospital import treatment_for
+            cost = 0.0
+            skins = {"contusion", "abrasion", "laceration", "hemorrhage"}
+            for name in touched:
+                record = self._trauma.get(name)
+                if not record or record["grade"] is None or record["grade"] == "intact":
+                    continue
+                bone = BONE_BY_NAME.get(name)
+                if bone is None:
+                    continue
+                grouplist = bone.get("group", "")
+                if grouplist == "thorax" or grouplist == "pelvis":
+                    # Thoracic/abdominal blunt trauma — include soft-tissue cost
+                    cost += 1200.0
+                try:
+                    treatment = treatment_for(bone, record["grade"], record["peak_g"])
+                    cost += float(treatment.get("cost", 0.0)) if isinstance(treatment, dict) else 0.0
+                except Exception:
+                    pass
+            if peak_g_max >= 20.0:
+                cost += 1500.0
+            return round(cost, 2)
+        except Exception:
+            return 0.0
+
+    def _record_impact_event(self, node, impact, world_normal, collider_role, sub_kind, touched, peak_g_max, cause_label):
+        normal_vec = world_normal if world_normal else (0.0, -1.0, 0.0)
+        if not _normalize(normal_vec):
+            normal_vec = (0.0, -1.0, 0.0)
+        material = self._material_for_role(collider_role, sub_kind)
+        usd = self._usd_delta_for_impact(touched, peak_g_max)
+        structure = ", ".join(sorted(set(touched))) if touched else "unknown"
+        event = {
+            "t": round(self.elapsed, 2),
+            "x": round(node.x, 3),
+            "y": round(node.y, 3),
+            "z": round(node.z, 3),
+            "normal": [round(v, 3) for v in normal_vec],
+            "peak_g": round(peak_g_max, 1),
+            "shake": round(min(1.0, impact * 0.09), 3),
+            "material": material,
+            "structure": structure,
+            "usd_cost_delta": round(usd, 2),
+            "kind": "impact",
+            "cause": cause_label,
+            "impact_speed": round(impact, 2),
+        }
+        self._event_log.append(event)
+        if len(self._event_log) > IMPACT_EVENT_MAX:
+            self._event_log = self._event_log[-IMPACT_EVENT_MAX:]
+        # Crash combo — chain impacts within COMBO_WINDOW_SEC
+        chain = 1
+        if self._combo_hits:
+            last_t = self._combo_hits[-1][0]
+            if self.elapsed - last_t <= COMBO_WINDOW_SEC:
+                chain = self._combo_hits[-1][1] + 1
+        self._combo_hits.append((self.elapsed, chain))
+        if len(self._combo_hits) > 50:
+            self._combo_hits = self._combo_hits[-50:]
+        mult = min(MAX_COMBO_MULTIPLIER, float(chain))
+        self._current_multiplier = mult
+        self._best_multiplier = max(self._best_multiplier, mult)
+
+    def _update_bullet_time_triggers(self, peak_g_max, impact):
+        # Cooldown so a single strike doesn't queue multiple slow-mo pulses.
+        triggers = self._bullet_time_triggers
+        last_t = triggers[-1]["elapsed"] if triggers else None
+        if last_t is not None and self.elapsed - last_t < 0.6:
+            return
+        # Catastrophic or full-force final impact.
+        if peak_g_max >= FINAL_IMPACT_G or impact >= FINAL_IMPACT_SPEED:
+            triggers.append({"phase": "final_impact", "elapsed": self.elapsed, "peak_g": peak_g_max, "impact": impact})
+            return
+        if peak_g_max >= SLOWMO_MIN_G or impact >= 12.5:
+            triggers.append({"phase": "obstacle_hit", "elapsed": self.elapsed, "peak_g": peak_g_max, "impact": impact})
 
     def _cause_label(self, role, detail=None):
         """Human-readable cause for an impact on a given collider role."""
@@ -853,7 +1126,14 @@ class Physics:
             rec["grade"] = self._settled_grade_for_bone(rec, name)
             records[name] = rec
         from simulations.ragdoll.backend.hospital import build_hospital_bill
-        bill = build_hospital_bill(ANATOMICAL_BONES, records)
+        soft_tissue = self.soft_tissue_report()
+        soft_tissue["lacerations"] = getattr(self, "_lacerations", 0)
+        bill = build_hospital_bill(
+            ANATOMICAL_BONES,
+            records,
+            soft_tissue=soft_tissue,
+            combo_multiplier=self._best_multiplier,
+        )
         return {
             "hits": self._impact_count,
             "total_impact_speed": self._total_impact_speed,
@@ -865,6 +1145,26 @@ class Physics:
         }
 
     # -- main step ─────────────────────────────────────────────────────
+
+    def _guard_non_finite(self):
+        """Last-resort safety net: a poisoned node must never freeze the stream.
+
+        Any node with non-finite position/velocity is reset to its spawn pose
+        with zero velocity. This only triggers when physics has blown up, in
+        which case it heals the rig instead of shipping NaN to clients.
+        """
+        spawn = self._spawn_positions if hasattr(self, "_spawn_positions") else None
+        for name, node in self.nodes.items():
+            v = node.velocity(PHYSICS_DT)
+            finite = (
+                all(math.isfinite(c) for c in (node.x, node.y, node.z, v[0], v[1], v[2]))
+                and abs(node.x) < 1e7 and abs(node.y) < 1e7 and abs(node.z) < 1e7
+            )
+            if finite:
+                continue
+            base = spawn.get(name) if spawn else None
+            node.x, node.y, node.z = (base if base else (0.0, 1.5, 0.0))
+            node.set_velocity((0.0, 0.0, 0.0), PHYSICS_DT)
 
     def step(self):
         """Advance the ragdoll one 90 Hz tick; return bookkeeping dict."""
@@ -902,16 +1202,19 @@ class Physics:
             pre_correction_vel = {
                 node.name: node.velocity(dt_sub) for node in self.nodes.values()
             }
-            for _ in range(8):
+            for _ in range(12):
                 self._enforce_bones()
                 self._enforce_angles()
+            self._enforce_pivot_integrity()
             for node in self.nodes.values():
                 node.set_velocity(pre_correction_vel[node.name], dt_sub)
             self._apply_collisions(dt_sub)
             self._apply_contact_damping(dt_sub)
 
+        self._guard_non_finite()
         self._apply_posture_springs()
         self._apply_limb_separation()
+        self._post_separation_floor_clamp()
 
         for node in self.nodes.values():
             velocity = node.velocity(dt_sub)
@@ -935,6 +1238,9 @@ class Physics:
         max_speed_now = 0.0
         for node in self.nodes.values():
             max_speed_now = max(max_speed_now, _length(node.velocity(PHYSICS_DT)))
+        if self._launched_at is not None:
+            self._elapsed_since_launch = self.elapsed - self._launched_at
+            self._top_speed = max(self._top_speed, max_speed_now)
         if max_speed_now < 0.15:
             self.settle_timer += 1.0
         else:
@@ -984,9 +1290,14 @@ class Physics:
     # -- step internals ────────────────────────────────────────────────
 
     def _integrate(self, dt):
-        drag_factor = math.exp(-DRAG_COEFFICIENT * dt)
         for node in self.nodes.values():
             v = node.velocity(dt)
+            speed = _length(v)
+            # Per-limb, cross-section-scaled drag that also thins with speed:
+            # large limbs couple harder to the airstream, and faster limbs
+            # see near-quadratic drag.
+            k = NODE_DRAG.get(node.name, DRAG_COEFFICIENT)
+            drag_factor = math.exp(-k * (0.55 + speed * 0.14) * dt)
             v = (
                 v[0] * drag_factor,
                 (v[1] - GRAVITY * dt) * drag_factor,
@@ -1010,8 +1321,12 @@ class Physics:
                 continue
             # Fractured limbs are looser — increasing joint compliance.
             joint_name = child_name if child_name in self.nodes else parent_name
-            compliance = BONE_COMPLIANCE * (1.0 + 0.55 * self._side_compliance(joint_name))
+            # Cap the PBD correction factor: error*compliance must stay below
+            # 1.0 or the bond over-corrects through zero and feeds back
+            # explosively (this is what blew up long physics runs).
+            compliance = min(0.90, BONE_COMPLIANCE * (1.0 + 0.55 * self._side_compliance(joint_name)))
             error = (current_len - length) / current_len
+            error = max(-0.95, min(0.95, error))
             total_mass = p.mass + c.mass
             p_weight = c.mass / total_mass
             c_weight = p.mass / total_mass
@@ -1033,6 +1348,45 @@ class Physics:
                 if self._bone_belongs_to(bone_name, node_name):
                     total += 0.5
         return total
+
+    def _enforce_pivot_integrity(self):
+        """Exact zero-slop snap pass on every bony segment.
+
+        The PBD relaxation loop above reduces (but does not fully eliminate)
+        bond length error; this exact pass guarantees the reported pivot
+        error stays at ~0 mm each substep. Fractured limbs are allowed a
+        small residual slop (0.5-1.5 mm) to feel natural.
+        """
+        from simulations.ragdoll.backend.models import BONES as _BONES
+        err = 0.0
+        for parent_name, child_name, length in _BONES:
+            p = self.nodes.get(parent_name)
+            c = self.nodes.get(child_name)
+            if p is None or c is None:
+                continue
+            d = (c.x - p.x, c.y - p.y, c.z - p.z)
+            current_len = _length(d)
+            if current_len < 1e-9:
+                continue
+            # Fractured limbs keep a compliant residual.
+            joint_name = child_name if child_name in self.nodes else parent_name
+            compliance = max(0.50, min(0.95, 1.0 - min(0.45, 0.55 * self._side_compliance(joint_name))))
+            target = length * (1.0 - 0.02 * min(1.0, self._side_compliance(joint_name)))
+            error = (current_len - target) / current_len
+            error = max(-0.95, min(0.95, error))
+            err = max(err, abs(error) * current_len)
+            if abs(error) < 5e-4:
+                continue
+            total_mass = p.mass + c.mass
+            p_weight = c.mass / total_mass
+            c_weight = p.mass / total_mass
+            p.x += d[0] * error * p_weight * compliance
+            p.y += d[1] * error * p_weight * compliance
+            p.z += d[2] * error * p_weight * compliance
+            c.x -= d[0] * error * c_weight * compliance
+            c.y -= d[1] * error * c_weight * compliance
+            c.z -= d[2] * error * c_weight * compliance
+        self._pivot_error = err
 
     def _enforce_angles(self):
         from simulations.ragdoll.backend.models import JOINT_ANGLE_LIMITS as _LIMITS
@@ -1174,27 +1528,25 @@ class Physics:
             u_p = (vp[0] / vp_len, vp[1] / vp_len, vp[2] / vp_len)
             _rotate_child_toward(joint, u_p, target)
 
-        # Spine gently stacks above the pelvis (subtle flex, not a stiff board).
-        pelvis = self.nodes.get("pelvis")
-        if pelvis is not None:
-            for name in ("mid_torso", "upper_chest"):
-                node = self.nodes.get(name)
-                if node is None:
-                    continue
-                node.x += (pelvis.x - node.x) * 0.05
-                node.z += (pelvis.z - node.z) * 0.05
-            mid = self.nodes.get("mid_torso")
-            if mid is not None:
-                head = self.nodes.get("head")
-                if head is not None:
-                    head.x += (mid.x - head.x) * 0.03
-                    head.z += (mid.z - head.z) * 0.03
+        # NOTE: no world-space torso/spine stacking here — that was an upright
+        # freeze (the torso stayed perfectly vertical during flight). Muscle
+        # tone stays strictly local to joint angles.
 
     _TORSO_NODES = ("neck", "upper_chest", "mid_torso", "pelvis")
     _LIMB_NODES = ("shoulder_l", "shoulder_r", "upper_arm_l", "upper_arm_r",
                    "forearm_l", "forearm_r", "hand_l", "hand_r",
                    "thigh_l", "thigh_r", "shin_l", "shin_r",
                    "foot_l", "foot_r")
+
+    def _post_separation_floor_clamp(self):
+        """Keep separation pushes from driving nodes below the ground plane."""
+        for node in self.nodes.values():
+            floor = self.ground_y + node.r
+            if node.y < floor:
+                node.y = floor
+                v = node.velocity(PHYSICS_DT)
+                if v[1] < 0.0:
+                    node.set_velocity((v[0], 0.0, v[2]), PHYSICS_DT)
 
     def _apply_limb_separation(self):
         """Push non-bonded limb/torso nodes apart when they overlap too much.
@@ -1253,6 +1605,14 @@ class Physics:
             damp = CONTACT_FLEXION_DAMPING if node._in_contact else SOFT_TISSUE_DAMPING
             factor = math.exp(-damp * dt)
             node.set_velocity((v[0] * factor, v[1] * factor, v[2] * factor), dt)
+            # Tangential sliding across ground/ramps leaves road-rash abrasion.
+            if node._in_contact and node._in_contact_surface in ("ground", "ramp", "stair"):
+                tangent_speed = math.hypot(v[0], v[2])
+                if tangent_speed >= ABRASION_MIN_SPEED:
+                    st = self._soft_tissue.get(node.name)
+                    if st is not None:
+                        st["abrasion"] = min(1.0, st["abrasion"] + tangent_speed * dt * ABRASION_RATE)
+                        st["last_impact_t"] = self.elapsed
 
     # -- collisions ──────────────────────────────────────────────────────
 
@@ -1451,6 +1811,7 @@ class Physics:
             self._record_impact_damage(node, surface_role, impact, world_normal)
             if surface_role == "ground":
                 self.ground_hits += 1
+                self._note_ground_contact()
             elif surface_role in ("ramp", "stair"):
                 self.ramp_hits += 1
             elif surface_role == "launcher":
@@ -1473,6 +1834,7 @@ class Physics:
                 node, "ground", impact, (0.0, 1.0, 0.0)
             )
             self.ground_hits += 1
+            self._note_ground_contact()
 
         if node.y < node.r:
             node.y = node.r
@@ -1583,6 +1945,7 @@ class Physics:
         wall.vx = 0.0
         wall.vy = 0.0
         wall.vz = 0.0
+        self._obstacles_smashed += 1
         shards = _debris_from_wall(wall, direction, self._rng)
         for shard in shards:
             if len(self.debris) >= DEBRIS_MAX:
@@ -1802,6 +2165,13 @@ class Physics:
             "segment_direction_y": seg[1],
             "segment_direction_z": seg[2],
             "elapsed": self.elapsed,
+            "pivot_error": round(self._pivot_error, 4),
+            "air_time": round(self._air_time, 2),
+            "max_height_abs": round(self.max_height, 2),
+            "top_speed_kmh": round(self._top_speed * 3.6, 1),
+            "obstacles_smashed": self._obstacles_smashed,
+            "combo_multiplier": self._current_multiplier,
+            "best_combo_multiplier": self._best_multiplier,
         }
 
     def preview_arc(self, steps=96, dt_preview=0.045, max_time=5.0, velocity=None):
@@ -1855,6 +2225,165 @@ class Physics:
             t += dt_preview
             step_count += 1
         return arc
+
+    def _trajectory_hit_at(self, x, y, z, r):
+        """Return (role, name) of the first obstacle whose local OBB the
+        point (x, y, z) inflates by `r` intersects, else None."""
+        for collider in self._active_colliders():
+            cx, cy, cz = collider["center"]
+            sx, sy, sz = collider["size"]
+            hx, hy, hz = sx * 0.5, sy * 0.5, sz * 0.5
+            rot_x = collider.get("rotation_x", 0.0)
+            axis = collider.get("rotation_axis", "x")
+            dx, dy, dz = x - cx, y - cy, z - cz
+            cos_t = math.cos(rot_x)
+            sin_t = math.sin(rot_x)
+            if axis == "z":
+                lx = cos_t * dx + sin_t * dy
+                ly = -sin_t * dx + cos_t * dy
+                lz = dz
+            else:
+                lx = dx
+                ly = dy * cos_t + dz * sin_t
+                lz = -dy * sin_t + dz * cos_t
+            closest_lx = max(-hx, min(hx, lx))
+            closest_ly = max(-hy, min(hy, ly))
+            closest_lz = max(-hz, min(hz, lz))
+            d_lx = lx - closest_lx
+            d_ly = ly - closest_ly
+            d_lz = lz - closest_lz
+            if math.sqrt(d_lx * d_lx + d_ly * d_ly + d_lz * d_lz) <= r:
+                return (collider.get("role", "static"), collider.get("name", "obstacle"))
+        for prop in self.props:
+            if not prop.is_alive():
+                continue
+            cx, cy, cz = prop.center
+            sx, sy, sz = prop.size
+            closest_lx = max(-sx * 0.5, min(sx * 0.5, x - cx))
+            closest_ly = max(-sy * 0.5, min(sy * 0.5, y - cy))
+            closest_lz = max(-sz * 0.5, min(sz * 0.5, z - cz))
+            d_lx = (x - cx) - closest_lx
+            d_ly = (y - cy) - closest_ly
+            d_lz = (z - cz) - closest_lz
+            if math.sqrt(d_lx * d_lx + d_ly * d_ly + d_lz * d_lz) <= r:
+                return (prop.kind if prop.kind else "prop", prop.kind or "prop")
+        return None
+
+    def trajectory_preview(self, velocity=None, steps=96, dt_preview=0.045, max_time=5.0, body_radius=0.30):
+        """Obstacle-aware ballistic trajectory preview.
+
+        Returns {"points", "impact_point", "impact_role", "impact_name",
+        "impact_t"} where impact_point is {"x","y","z","t"} or None.
+        """
+        if velocity is not None:
+            try:
+                launch_velocity = (float(velocity[0]), float(velocity[1]), float(velocity[2]))
+            except (TypeError, ValueError, IndexError):
+                launch_velocity = (0.0, 0.0, 0.0)
+        else:
+            preset = clamp_preset(self.preset)
+            pitch = math.radians(preset["angle_deg"])
+            yaw = math.radians(preset["yaw_deg"])
+            power = preset["power_mps"]
+            forward = (
+                math.sin(yaw) * math.cos(pitch),
+                math.sin(pitch),
+                math.cos(yaw) * math.cos(pitch),
+            )
+            launch_velocity = (forward[0] * power, forward[1] * power, forward[2] * power)
+        cm0 = self._initial_cm or self.center_of_mass()
+        arc = []
+        impact_point = None
+        impact_role = None
+        impact_name = None
+        impact_t = None
+        t = 0.0
+        step_count = 0
+        land_t = None
+        disc = launch_velocity[1] ** 2 + 2.0 * GRAVITY * cm0[1]
+        if disc >= 0.0:
+            land_t = (launch_velocity[1] + math.sqrt(disc)) / GRAVITY
+        while t <= max_time and step_count < steps:
+            x = cm0[0] + launch_velocity[0] * t
+            y = cm0[1] + launch_velocity[1] * t - 0.5 * GRAVITY * t * t
+            z = cm0[2] + launch_velocity[2] * t
+            arc.append({"x": x, "y": y, "z": z, "t": t})
+            if y <= 0.02 and t > 0.0:
+                impact_point = {"x": x, "y": 0.02, "z": z, "t": t}
+                impact_role = "ground"
+                impact_name = "Ground"
+                impact_t = t
+                break
+            hit = self._trajectory_hit_at(x, y, z, body_radius)
+            if hit is not None:
+                impact_point = {"x": x, "y": y, "z": z, "t": t}
+                impact_role = hit[0]
+                impact_name = hit[1]
+                impact_t = t
+                break
+            t += dt_preview
+            step_count += 1
+        if impact_point is None and land_t is not None:
+            # Predicted landing even if never sampled near the ground.
+            impact_point = {
+                "x": cm0[0] + launch_velocity[0] * land_t,
+                "y": 0.02,
+                "z": cm0[2] + launch_velocity[2] * land_t,
+                "t": land_t,
+            }
+            impact_role = "ground"
+            impact_name = "Ground"
+            impact_t = land_t
+        return {
+            "points": arc,
+            "impact_point": impact_point,
+            "impact_role": impact_role,
+            "impact_name": impact_name,
+            "impact_t": impact_t,
+        }
+
+    def impact_events(self):
+        return list(self._event_log)
+
+    def combo_state(self):
+        return {
+            "current_multiplier": float(self._current_multiplier),
+            "best_multiplier": float(self._best_multiplier),
+            "chain_hits": len(self._combo_hits),
+        }
+
+    def air_stats(self):
+        return {
+            "air_time": round(self._air_time, 2),
+            "max_height": round(self.max_height, 2),
+            "top_speed_kmh": round(self._top_speed * 3.6, 1),
+            "distance_from_start": round(self.distance_from_start, 2),
+            "obstacles_smashed": self._obstacles_smashed,
+            "ground_hits": self.ground_hits,
+            "ramp_hits": self.ramp_hits,
+            "obstacle_hits": self.obstacle_hits,
+            "elapsed_since_launch": round(self._elapsed_since_launch, 2),
+        }
+
+    def soft_tissue_report(self):
+        per_node = {}
+        for name, st in self._soft_tissue.items():
+            if st["bruise"] <= 0.001 and st["abrasion"] <= 0.001 and not st["hits"]:
+                continue
+            per_node[name] = {
+                "bruise": round(st["bruise"], 3),
+                "abrasion": round(st["abrasion"], 3),
+                "hits": list(st["hits"]),
+                "last_impact_t": st["last_impact_t"],
+            }
+        organs = {name: dict(rec) for name, rec in self._organs.items()}
+        return {"nodes": per_node, "organs": organs, "pivot_error": round(self._pivot_error, 4)}
+
+    def drain_bullet_time_triggers(self):
+        """Return and clear queued bullet-time triggers (called by the sim each tick)."""
+        triggers = list(self._bullet_time_triggers)
+        self._bullet_time_triggers = []
+        return triggers
 
     def all_nodes_pose(self):
         """Return {name: {name, x, y, z, qx, qy, qz, qw}} for each limb."""

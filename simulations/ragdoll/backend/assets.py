@@ -713,6 +713,78 @@ def _hand_geometry(length, radius, radial_segments=22):
     return positions, normals, indices
 
 
+
+def _build_collar(cap_radius, depth, sign, radial_segments=18, cap_segments=5):
+    """Hemispherical collar shell: open rim at y=0 (radius cap_radius), pole at
+    sign*depth pointing away from the body. Overlaps inside the shared joint
+    sphere so limb ends fuse with the parent (or child) segment instead of
+    leaving a visible gap."""
+    geo = _Geometry()
+    pole = geo.add_vertex(0.0, sign * depth, 0.0, 0.0, sign * 1.0, 0.0)
+    rings = []
+    for k in range(1, cap_segments + 1):
+        phi = (math.pi / 2.0) * (k / cap_segments)
+        rr = cap_radius * math.sin(phi)
+        y = sign * depth * math.cos(phi)
+        ring = []
+        for i in range(radial_segments):
+            a = 2.0 * math.pi * i / radial_segments
+            x = rr * math.cos(a)
+            z = rr * math.sin(a)
+            nx = math.sin(phi) * math.cos(a)
+            ny = sign * math.cos(phi)
+            nz = math.sin(phi) * math.sin(a)
+            ring.append(geo.add_vertex(x, y, z, nx, ny, nz))
+        rings.append(ring)
+    for i in range(radial_segments):
+        i2 = (i + 1) % radial_segments
+        geo.add_triangle(pole, rings[0][i2], rings[0][i])
+    for k in range(len(rings) - 1):
+        for i in range(radial_segments):
+            i2 = (i + 1) % radial_segments
+            a = rings[k][i]
+            b = rings[k][i2]
+            c = rings[k + 1][i2]
+            d = rings[k + 1][i]
+            geo.add_quad(a, b, c, d)
+    geo.ensure_outward()
+    return geo.positions, geo.normals, geo.indices
+
+
+def _end_radii_from_geometry(positions, length):
+    half = length / 2.0
+    bottom_max = 0.0
+    top_max = 0.0
+    for (x, y, z) in positions:
+        r = math.hypot(x, z)
+        if y < -half + 0.02:
+            bottom_max = max(bottom_max, r)
+        elif y > half - 0.02:
+            top_max = max(top_max, r)
+    return bottom_max, top_max
+
+
+def _with_joint_collars(limb_name, pos, nrm, idx, radius, length):
+    # Hands and feet have free finger/toe ends: only the parent-side collar.
+    proximal_only = limb_name.startswith(("hand", "foot")) or limb_name == "head"
+    bottom_r, top_r = _end_radii_from_geometry(pos, length)
+    bottom_r = max(bottom_r, radius * 0.55)
+    top_r = max(top_r, radius * 0.55)
+    depth = max(0.055, radius * 0.85)
+    parts = [(pos, nrm, idx)]
+
+    cap = _build_collar(bottom_r * 1.14, depth, -1)
+    cap = (_translate_points(cap[0], (0.0, -length / 2.0, 0.0)), cap[1], cap[2])
+    parts.append(cap)
+
+    if not proximal_only:
+        cap2 = _build_collar(top_r * 1.14, depth, +1)
+        cap2 = (_translate_points(cap2[0], (0.0, length / 2.0, 0.0)), cap2[1], cap2[2])
+        parts.append(cap2)
+
+    return _merge_geometries(parts)
+
+
 def _sculpted_geometry_for_limb(limb_name):
     """Return (positions, normals, indices) for a physics limb."""
     radius, length, mass, parent, color = LIMB_SPEC[limb_name]
@@ -874,10 +946,16 @@ def _sculpted_geometry_for_limb(limb_name):
 
 def _ragdoll_geometry_for_limb(limb_name):
     try:
-        return _sculpted_geometry_for_limb(limb_name)
+        positions, normals, indices = _sculpted_geometry_for_limb(limb_name)
     except Exception:
         radius, length, mass, parent, color = LIMB_SPEC[limb_name]
-        return _build_capsule(radius, length)
+        positions, normals, indices = _build_capsule(radius, length)
+    try:
+        radius, length, mass, parent, color = LIMB_SPEC[limb_name]
+        positions, normals, indices = _with_joint_collars(limb_name, positions, normals, indices, radius, length)
+    except Exception:
+        pass
+    return positions, normals, indices
 
 
 def build_ragdoll_glb(character_id="basic"):

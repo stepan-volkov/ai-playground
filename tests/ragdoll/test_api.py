@@ -136,8 +136,14 @@ class TestIndexAndFrontend:
         assert resp.status_code == 200
         assert "text/html" in resp.headers.get("Content-Type", "")
         assert '<canvas id="webgl"' in resp.text
-        assert 'id="controls"' in resp.text
         assert 'id="fps"' in resp.text
+        # Collapsible HUD contract: pill toggles + hidden drawers by default.
+        assert 'id="pill-arena"' in resp.text
+        assert 'id="pill-telemetry"' in resp.text
+        assert 'id="pill-bill"' in resp.text
+        assert 'id="drawer-arena"' in resp.text
+        assert 'id="drawer-telemetry"' in resp.text
+        assert 'id="hospital-sheet"' in resp.text
 
     def test_frontend_js_served(self, server):
         resp = _get(server, "/frontend/src/index.js")
@@ -146,19 +152,24 @@ class TestIndexAndFrontend:
 
     def test_frontend_served_assets_and_controls(self, server):
         resp = _get(server, "/")
-        # Minimal HUD controls (no launch sliders — launch is 3D slingshot).
+        # Collapsible HUD contract (launch is 3D slingshot, not sliders).
         for element_id in (
             "world-select",
-            "speed-25",
-            "speed-100",
             "reset-slingshot-btn",
             "xray-btn",
-            "report-btn",
             "status-pill",
-            "invoice-total",
-            "report-relaunch",
+            "status-text",
+            "signal-dot",
+            "tl-ping",
+            "tl-jitter",
+            "tl-buffer",
+            "sheet-total",
+            "sheet-categories",
+            "sheet-filters",
             "body-diagram-svg",
             "report-detail",
+            "btn-reload-slingshot",
+            "btn-toggle-xray",
         ):
             assert f'id="{element_id}"' in resp.text, f"missing {element_id}"
         # Launch sliders / buttons must be gone.
@@ -169,6 +180,10 @@ class TestIndexAndFrontend:
             'id="slider-spin"',
             'id="launch-btn"',
             'id="reset-cam-btn"',
+            'id="controls"',
+            'id="invoice-total"',
+            'id="report-btn"',
+            'id="report-relaunch"',
         ):
             assert gone not in resp.text, f"stale control still present: {gone}"
 
@@ -578,3 +593,29 @@ class TestSlingshotLaunch:
         for node in data["nodes"]:
             assert node["x"] == pytest.approx(spawn[node["name"]][0], abs=1e-6)
             assert node["y"] == pytest.approx(spawn[node["name"]][1], abs=1e-6)
+
+
+class TestPingEndpoint:
+    def test_ping_payload_shape(self, server):
+        resp = _get(server, "/ping")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert set(data) == {"server_time", "sim_time", "tick_rate"}
+        assert isinstance(data["server_time"], float)
+        assert data["server_time"] > 0.0
+        assert isinstance(data["sim_time"], float)
+        assert data["tick_rate"] == 90.0
+
+    def test_ping_server_time_monotonic(self, server):
+        t_first = _get(server, "/ping").json()["server_time"]
+        t_second = _get(server, "/ping").json()["server_time"]
+        assert t_second >= t_first
+
+    def test_state_carries_seq_time_scale_server_time(self, server):
+        data = _state(server)
+        assert isinstance(data["seq"], int)
+        assert isinstance(data["server_time"], float)
+        assert data["tick_rate"] == 90.0
+        assert "time_scale" in data
+        assert data["time_scale"] > 0.0
+        assert data["gravity"] == 9.81

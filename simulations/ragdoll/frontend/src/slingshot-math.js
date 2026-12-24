@@ -66,15 +66,58 @@
         return mag >= (minSpeed == null ? MIN_SPEED : minSpeed) && mag <= MAX_SPEED;
     }
 
+    // --- V3d: calibrated pull mapping ---
+    // Deadzone: a small screen-space drag before any pull registers, so tiny
+    // pointer jitter does not move the pouch.
+    const PULL_DEADZONE_PX = 8.0;
+    // Max pull distance relative to the viewport: 35% of the smaller screen
+    // dimension — identical on a phone and a desktop window.
+    const PULL_VIEWPORT_FRACTION = 0.35;
+    // Non-linear response curve: gentle at small pulls (fine control), steeper
+    // near full stretch.  1.35 = quadratic-plus shaping.
+    const PULL_CURVE_EXPONENT = 1.35;
+
+    function pullMaxScreenPx(viewportWidth, viewportHeight) {
+        const w = Math.max(1, viewportWidth || 800);
+        const h = Math.max(1, viewportHeight || 600);
+        return PULL_VIEWPORT_FRACTION * Math.min(w, h);
+    }
+
+    // Map a raw world-space pull (pre-clamp) + its screen-space displacement to
+    // the final pull used for aiming.  Screen offset is in px [dx, dy].
+    // Returns a world-space [x, y, z] vector.
+    function normalizedPull(rawPull, screenOffsetPx, viewportWidth, viewportHeight) {
+        const px = (screenOffsetPx && screenOffsetPx[0]) || 0;
+        const py = (screenOffsetPx && screenOffsetPx[1]) || 0;
+        const screenMag = Math.hypot(px, py);
+        if (screenMag < PULL_DEADZONE_PX) return [0, 0, 0];
+
+        const rp = Array.isArray(rawPull) ? rawPull : [0, 0, 0];
+        const rpMag = Math.hypot(rp[0] || 0, rp[1] || 0, rp[2] || 0);
+        if (rpMag < 1e-6) return [0, 0, 0];
+
+        const maxPx = pullMaxScreenPx(viewportWidth, viewportHeight);
+        const d = Math.min(1, screenMag / maxPx);
+        // Non-linear ease: quadratic-plus shaping for fine-grained control.
+        const curved = Math.pow(d, PULL_CURVE_EXPONENT);
+        const mag = curved * MAX_PULL;
+        return [rp[0] / rpMag * mag, rp[1] / rpMag * mag, rp[2] / rpMag * mag];
+    }
+
     root.RagdollSlingshotMath = {
         MAX_PULL,
         LAUNCH_K,
         MAX_SPEED,
         MIN_SPEED,
         MAX_SPIN,
+        PULL_DEADZONE_PX,
+        PULL_VIEWPORT_FRACTION,
+        PULL_CURVE_EXPONENT,
         clampPull,
         launchVelocity,
         spinRads,
         isLaunchable,
+        pullMaxScreenPx,
+        normalizedPull,
     };
 })(typeof window !== 'undefined' ? window : globalThis);

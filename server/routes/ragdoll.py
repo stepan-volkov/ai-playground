@@ -13,12 +13,14 @@ import os
 import queue
 import re
 import threading
+import time
 
 from flask import Blueprint, Response, jsonify, request, send_from_directory
 
 from simulations.ragdoll.backend.simulation import (
     MAX_SPEED,
     MIN_SPEED,
+    compact_snapshot,
     get_snapshot,
     ragdoll_sim,
     ragdoll_state,
@@ -28,6 +30,7 @@ from simulations.ragdoll.backend.simulation import (
     state_lock,
     simulation_loop,
     subscribe_stream,
+    static_signature,
     unsubscribe_stream,
     _publish_snapshot,
 )
@@ -53,35 +56,124 @@ def serve_index():
     return send_from_directory(_FRONTEND_DIR, 'index.html')
 
 
+@ragdoll_bp.route('/trajectory', methods=['GET'])
+def get_trajectory():
+    """Backend-computed ballistic trajectory preview.
+
+    Query params (all optional):
+      velocity = "vx,vy,vz"   slingshot launch velocity (m/s)
+    Returns the exact ballistic arc, plus the predicted first-impact point,
+    role, name and time when the trajectory strikes an obstacle.
+    """
+    raw_velocity = request.args.get('velocity')
+    velocity = None
+    if raw_velocity is not None:
+        try:
+            parts = raw_velocity.split(',')
+            if len(parts) != 3:
+                return jsonify({'error': 'velocity must be "vx,vy,vz"'}), 400
+            velocity = [float(parts[0]), float(parts[1]), float(parts[2])]
+        except (TypeError, ValueError):
+            return jsonify({'error': 'velocity components must be numbers'}), 400
+        import math
+        if not all(math.isfinite(c) for c in velocity):
+            return jsonify({'error': 'velocity must be finite'}), 400
+        mag = (velocity[0] ** 2 + velocity[1] ** 2 + velocity[2] ** 2) ** 0.5
+        if mag < 1.0 or mag > 45.0:
+            return jsonify({'error': 'velocity magnitude must be between 1 and 45 m/s'}), 400
+
+    with state_lock:
+        if ragdoll_sim.physics.launched:
+            return jsonify({
+                'points': [],
+                'impact_point': None,
+                'impact_role': None,
+                'impact_name': None,
+                'impact_t': None,
+                'launched': True,
+            })
+        result = ragdoll_sim.physics.trajectory_preview(velocity=velocity)
+    result['launched'] = False
+    return jsonify(result)
+
+
+@ragdoll_bp.route('/ping')
+def get_ping():
+    """Minimal time-sync payload for client-side clock/RTT/jitter estimation.
+
+    Returns only {server_time, sim_time, tick_rate}; no heavy snapshot is
+    serialized on the hot path. server_time is epoch seconds (time.time()).
+    """
+    snapshot = get_snapshot()
+    return jsonify({
+        'server_time': time.time(),
+        'sim_time': float(snapshot['sim_time']) if snapshot else 0.0,
+        'tick_rate': 90.0,
+    })
+
+
 @ragdoll_bp.route('/state')
 def get_state():
     """Return the current authoritative simulation state (lock-free)."""
     return jsonify(get_snapshot())
 
 
+# Stream rate bounds (Hz) — defaults at 45, a snappy but network-friendly rate
+# for mobile connections. `/state` remains the full snapshot fallback.
+_STREAM_HZ_MIN = 5.0
+_STREAM_HZ_MAX = 120.0
+_STREAM_HZ_DEFAULT = 45.0
+
+
+def _stream_hz_from_query():
+    raw = request.args.get('hz')
+    if raw is None:
+        return _STREAM_HZ_DEFAULT
+    try:
+        hz = float(raw)
+    except (TypeError, ValueError):
+        return _STREAM_HZ_DEFAULT
+    if hz != hz:  # NaN
+        return _STREAM_HZ_DEFAULT
+    return min(_STREAM_HZ_MAX, max(_STREAM_HZ_MIN, hz))
+
+
 @ragdoll_bp.route('/stream')
 def stream():
-    """Server-Sent Events stream of compact JSON frames (90 Hz ticker).
+    """Server-Sent Events stream of compact JSON frames.
 
-    Each event is a full authoritative snapshot (same payload as /state) so
-    clients can treat it exactly like a fresh poll without the polling
-    overhead. Only frames whose content changes are pushed — idle states stay
-    silent, so flight frames are strictly monotonic. `/state` remains the
-    snapshot fallback.
+    Every frame carries seq / server_time / sim_time / time_scale. The first
+    frame for each connection (and every frame after a static-metadata change,
+    e.g. world/character swap) includes the full static block — arena, preset,
+    launcher, spawn_point, bonds, segments — so the first-handshake payload
+    matches /state. Later frames omit those static fields and round every
+    float to 3 decimals.
+
+    The generator drains the bounded subscriber queue to the newest frame
+    before every yield (stale frames are dropped, never replayed) and
+    throttles to `?hz=` (default 45, clamped 5-120 Hz) — slow mobile clients
+    never accumulate a backlog of stale frames and rubber-band on catch-up.
     """
+    hz = _stream_hz_from_query()
+    min_interval = 1.0 / hz
+
     q = queue.Queue(maxsize=64)
     subscribe_stream(q)
 
     def generate():
         try:
-            # Opening comment makes the connection noticeable immediately.
             yield ": connected\n\n"
-            # Push the current snapshot synchronously so a freshly connected
-            # client always has an initial frame, even in a fully idle state.
+            first_sent = False
+            last_static = None
+            last_emit = 0.0
             try:
-                current = get_snapshot()
+                current = ragdoll_sim.serialize_state()
                 if current is not None:
-                    yield f"data: {json.dumps(current, separators=(',', ':'))}\n\n"
+                    last_static = static_signature(current)
+                    frame = compact_snapshot(current, full=True)
+                    first_sent = True
+                    last_emit = time.time()
+                    yield f"data: {json.dumps(frame, separators=(',', ':'), allow_nan=False)}\n\n"
             except Exception:
                 pass
             while True:
@@ -90,7 +182,30 @@ def stream():
                 except queue.Empty:
                     yield ": heartbeat\n\n"
                     continue
-                yield f"data: {json.dumps(snapshot, separators=(',', ':'))}\n\n"
+                # Drain to the newest frame: a slow client never replays a
+                # backlog of stale intermediate states.
+                while True:
+                    try:
+                        snapshot = q.get_nowait()
+                    except queue.Empty:
+                        break
+                now = time.time()
+                wait = min_interval - (now - last_emit)
+                if wait > 0.001:
+                    time.sleep(wait)
+                    now = time.time()
+                last_emit = now
+                static_sig = static_signature(snapshot)
+                full = (not first_sent) or (static_sig != last_static)
+                last_static = static_sig
+                first_sent = True
+                frame = compact_snapshot(snapshot, full=full)
+                try:
+                    yield f"data: {json.dumps(frame, separators=(',', ':'), allow_nan=False)}\n\n"
+                except Exception:
+                    # Non-serializable frame (e.g. a transient NaN): drop it
+                    # rather than killing the stream with a broken frame.
+                    pass
         finally:
             unsubscribe_stream(q)
 
