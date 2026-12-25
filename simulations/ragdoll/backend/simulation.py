@@ -336,10 +336,12 @@ class RagdollSim:
 
     def reload_character(self, character_id):
         """Swap the active character; fresh physics, fresh state."""
-        from simulations.ragdoll.backend.assets import CHARACTER_IDS
+        from simulations.ragdoll.backend.assets import CHARACTER_IDS, trellis_character_available
 
         if character_id not in CHARACTER_IDS:
             raise ValueError(f"Unknown character_id: {character_id!r}")
+        if character_id == "trellis" and not trellis_character_available():
+            raise ValueError("TRELLIS character not ingested yet — run the character ingestion pipeline first")
         self.character_id = character_id
         self.physics = Physics(world_id=self.world_id, character_id=character_id)
         self.physics.set_preset(self.preset)

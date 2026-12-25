@@ -298,14 +298,51 @@ def _build_worlds():
 WORLDS = _build_worlds()
 DEFAULT_WORLD_ID = "mega_staircase"
 
+# TRELLIS-generated photorealistic arenas. These are authored by the
+# WorldIngestor/hybrid builder, not the procedural builder, so they are
+# registered here for lookup/validation only and are never rebuilt by
+# ensure_assets.
+TRELLIS_WORLD_IDS = ("trellis_arena", "arena_trellis_hybrid")
+
+TRELLIS_WORLDS = {
+    "trellis_arena": {
+        "world_id": "trellis_arena",
+        "name": "TRELLIS Photoreal Arena",
+        "description": "Photorealistic TRELLIS-generated crash-test proving ground.",
+        "environment_glb": "worlds/trellis_arena.glb",
+        "scale_meters": 1.0,
+        "spawn_point": {"x": SPAWN_X, "y": LAUNCHER_TOP_Y + 0.1, "z": SPAWN_Z},
+        "static_geometry": [],
+        "props": [],
+        "spawn_validation": None,
+    },
+    "arena_trellis_hybrid": {
+        "world_id": "arena_trellis_hybrid",
+        "name": "TRELLIS Hybrid Proving Ground",
+        "description": "Procedural 60 m dark-asphalt runway with instanced TRELLIS props: "
+                        "jump ramps, breakable brick walls, crate pyramid, oil drums.",
+        "environment_glb": "worlds/arena_trellis_hybrid.glb",
+        "scale_meters": 1.0,
+        "spawn_point": {"x": SPAWN_X, "y": LAUNCHER_TOP_Y + 0.2, "z": SPAWN_Z},
+        "static_geometry": [],
+        "props": [],
+        "spawn_validation": None,
+    },
+}
+
+
+# Merged registry used by the /ragdoll/worlds endpoint and get_world():
+# built-in procedural arenas plus TRELLIS-generated arenas.
+WORLD_REGISTRY = {**WORLDS, **TRELLIS_WORLDS}
+
 
 def get_world(world_id=None):
     """Return the world spec dict for `world_id` (falls back to default)."""
     if world_id is None:
         world_id = DEFAULT_WORLD_ID
-    spec = WORLDS.get(world_id)
+    spec = WORLDS.get(world_id) or TRELLIS_WORLDS.get(world_id)
     if spec is None:
-        raise KeyError(f"Unknown world_id: {world_id!r} (have: {sorted(WORLDS)})")
+        raise KeyError(f"Unknown world_id: {world_id!r} (have: {sorted(WORLDS)} + TRELLIS: {sorted(TRELLIS_WORLDS)})")
     return spec
 
 

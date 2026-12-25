@@ -34,7 +34,11 @@ from simulations.ragdoll.backend.simulation import (
     unsubscribe_stream,
     _publish_snapshot,
 )
-from simulations.ragdoll.backend.world import get_world, manifest_for
+from simulations.ragdoll.backend.world import (
+    get_world, manifest_for, TRELLIS_WORLD_IDS, WORLDS, TRELLIS_WORLDS, WORLD_REGISTRY,
+)
+from simulations.ragdoll.backend.assets import CHARACTER_IDS, trellis_character_available
+
 from simulations.ragdoll.backend.physics import clamp_preset
 
 _simulation_started = False
@@ -46,7 +50,11 @@ _FRONTEND_DIR = os.path.join(_ROOT, 'simulations', 'ragdoll', 'frontend')
 _ASSETS_DIR = os.path.join(_ROOT, 'simulations', 'ragdoll', 'backend', 'assets')
 
 _ALLOWED_ASSET = re.compile(
-    r"^(ragdoll_basic\.glb|ragdoll_segmented\.glb|ragdoll_manifest\.json|world_manifest\.json|ragdoll_limbs/(macro/)?[\w.-]+\.glb|worlds/[\w.-]+\.glb|worlds/[\w.-]+/world_manifest\.json)$"
+    r"^(ragdoll_basic\.glb|ragdoll_segmented\.glb|ragdoll_manifest\.json|world_manifest\.json"
+    r"|ragdoll_trellis\.glb|ragdoll_segmented_trellis\.glb|ragdoll_trellis_manifest\.json"
+    r"|ragdoll_limbs/(macro/)?[\w.-]+\.glb|ragdoll_limbs_trellis/(macro/)?[\w.-]+\.glb"
+    r"|props/[\w.-]+\.glb|props/[\w.-]+\.collision_proxy\.glb|props/prop_manifest\.json"
+    r"|worlds/[\w.-]+\.glb|worlds/[\w.-]+\.collision_proxy\.glb|worlds/[\w.-]+/world_manifest\.json)$"
 )
 
 
@@ -54,6 +62,25 @@ _ALLOWED_ASSET = re.compile(
 def serve_index():
     """Serve the frontend HTML for the ragdoll simulation."""
     return send_from_directory(_FRONTEND_DIR, 'index.html')
+
+
+@ragdoll_bp.route('/worlds')
+def list_worlds():
+    """List selectable arenas (built-in procedural + ingested TRELLIS)."""
+    worlds = [{"id": wid, "name": spec["name"], "description": spec["description"]}
+              for wid, spec in WORLD_REGISTRY.items()]
+    return jsonify({"worlds": worlds})
+
+
+@ragdoll_bp.route('/characters')
+def list_characters():
+    """List selectable characters with availability flags."""
+    trellis_ok = trellis_character_available()
+    characters = [
+        {"id": "basic", "name": "Armored Stuntman (Basic)", "available": True},
+        {"id": "trellis", "name": "TRELLIS Photoreal Stuntman", "available": trellis_ok},
+    ]
+    return jsonify({"characters": characters})
 
 
 @ragdoll_bp.route('/trajectory', methods=['GET'])
@@ -264,6 +291,10 @@ def load_world():
         get_world(world_id)
     except KeyError as exc:
         return jsonify({'error': str(exc)}), 404
+    if world_id in TRELLIS_WORLD_IDS:
+        manifest_path = os.path.join(_ASSETS_DIR, "worlds", world_id, "world_manifest.json")
+        if not os.path.isfile(manifest_path):
+            return jsonify({'error': f"TRELLIS arena '{world_id}' not ingested yet — run the world ingestion pipeline first"}), 404
     with state_lock:
         try:
             result = set_world(world_id)
@@ -290,6 +321,8 @@ def load_character():
     character_id = data.get('ragdoll_id') or data.get('character_id') or data.get('ragdoll')
     if not isinstance(character_id, str) or not character_id.strip():
         return jsonify({'error': 'ragdoll_id is required'}), 400
+    if character_id == "trellis" and not trellis_character_available():
+        return jsonify({'error': "TRELLIS character not ingested yet — run the character ingestion pipeline first"}), 404
     with state_lock:
         try:
             result = set_character(character_id)

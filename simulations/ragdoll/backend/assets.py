@@ -35,8 +35,28 @@ _ASSETS_DIR = os.path.join(os.path.dirname(__file__), "assets")
 # Character ids the pipeline knows how to build/load. Pre-TRELLIS this is the
 # built-in capsule character; TRELLIS-generated .glbs plug in through the same
 # router without code changes.
-CHARACTER_IDS = ("basic",)
+CHARACTER_IDS = ("basic", "trellis")
 DEFAULT_CHARACTER_ID = "basic"
+
+# Default assets directory (tests pass an explicit dir).
+def default_assets_dir():
+    return _ASSETS_DIR
+
+
+def trellis_character_available(assets_dir=None):
+    """True when a validated TRELLIS character .glb has been ingested."""
+    assets_dir = assets_dir or _ASSETS_DIR
+    glb = os.path.join(assets_dir, "ragdoll_trellis.glb")
+    manifest = os.path.join(assets_dir, "ragdoll_trellis_manifest.json")
+    if not (os.path.isfile(glb) and os.path.isfile(manifest)):
+        return False
+    try:
+        with open(glb, "rb") as f:
+            if len(f.read()) < 4:
+                return False
+        return True
+    except OSError:
+        return False
 
 _GLB_MAGIC = 0x46546C67
 _GLB_VERSION = 2

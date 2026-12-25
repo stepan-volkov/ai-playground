@@ -98,11 +98,14 @@ const resetSlingshotBtn = $('reset-slingshot-btn');
 const xrayBtn = $('xray-btn');
 const speedButtons = Array.from(document.querySelectorAll('.seg [data-speed]'));
 const worldSelect = $('world-select');
+const characterSelect = $('character-select');
 const pillArena = $('pill-arena');
+const pillCharacter = $('pill-character');
 const pillTelemetry = $('pill-telemetry');
 const pillBill = $('pill-bill');
 const pillBillBadge = $('pill-bill-badge');
 const drawerArena = $('drawer-arena');
+const drawerCharacter = $('drawer-character');
 const drawerTelemetry = $('drawer-telemetry');
 const hospitalSheet = $('hospital-sheet');
 const sheetClose = $('sheet-close');
@@ -130,11 +133,50 @@ const engine = new BABYLON.Engine(canvas, true, {
     adaptToDeviceRatio: true,
     limitDeviceRatio: 2,
 });
+// ------------------------------------------------------------------
+// Procedural studio-outdoor equirectangular environment (offline).
+// Drawn to a canvas and converted to a cubemap by EquiRectangularCubeTexture
+// (no CDN fetches); drives IBL reflection on metallic joints, the tinted
+// helmet visor, glass and steel drums so they read as real materials.
+function buildStudioEnvironmentTexture() {
+    const W = 1024, H = 512;
+    const cnv = document.createElement('canvas');
+    cnv.width = W; cnv.height = H;
+    const ctx = cnv.getContext('2d');
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0.00, '#0e1830');   // zenith — deep slate blue
+    grad.addColorStop(0.36, '#2e4160');   // mid-sky
+    grad.addColorStop(0.475, '#8ba3bb');  // hazy steel-blue horizon
+    grad.addColorStop(0.495, '#efb473');  // warm sunset band
+    grad.addColorStop(0.52, '#33405a');   // dark haze just under horizon
+    grad.addColorStop(1.00, '#161c25');   // nadir — dark ground
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+    // Warm sun disc slightly above the horizon, upper-right quadrant
+    const sunU = W * 0.65, sunV = H * 0.46;
+    const sun = ctx.createRadialGradient(sunU, sunV, 0, sunU, sunV, H * 0.95);
+    sun.addColorStop(0.00, 'rgba(255, 248, 225, 1.00)');
+    sun.addColorStop(0.05, 'rgba(255, 222, 165, 0.90)');
+    sun.addColorStop(0.20, 'rgba(255, 192, 118, 0.38)');
+    sun.addColorStop(0.60, 'rgba(255, 178, 100, 0.10)');
+    sun.addColorStop(1.00, 'rgba(255, 178, 100, 0.00)');
+    ctx.fillStyle = sun;
+    ctx.fillRect(0, 0, W, H);
+    // Soft studio "softbox" wall — a wide bright band just above the horizon
+    const soft = ctx.createLinearGradient(0, H * 0.28, 0, H * 0.46);
+    soft.addColorStop(0, 'rgba(205, 224, 246, 0.00)');
+    soft.addColorStop(0.55, 'rgba(205, 224, 246, 0.40)');
+    soft.addColorStop(1, 'rgba(205, 224, 246, 0.00)');
+    ctx.fillStyle = soft;
+    ctx.fillRect(0, H * 0.28, W, H * 0.18);
+    return cnv.toDataURL('image/jpeg', 0.92);
+}
+
 const scene = new BABYLON.Scene(engine);
-scene.clearColor = new BABYLON.Color4(0.055, 0.07, 0.115, 1);
+scene.clearColor = new BABYLON.Color4(0.012, 0.018, 0.035, 1);
 scene.fogMode = BABYLON.Scene.FOGMODE_EXP2;
 scene.fogDensity = 0.0038;
-scene.fogColor = new BABYLON.Color3(0.055, 0.07, 0.115);
+scene.fogColor = new BABYLON.Color3(0.012, 0.018, 0.035);
 scene.ambientColor = new BABYLON.Color3(0.18, 0.18, 0.24);
 
 // Lighting: warm key (shadow-casting) + cool fill + soft ambient.
@@ -152,11 +194,30 @@ const rim = new BABYLON.DirectionalLight('rim', new BABYLON.Vector3(0.55, -0.35,
 rim.intensity = 0.55;
 rim.diffuse = new BABYLON.Color3(0.78, 0.86, 1.0);
 
-const shadows = new BABYLON.ShadowGenerator(2048, sun);
-shadows.usePercentageCloserToLight = true;
-shadows.setDarkness(0.42);
-shadows.bias = 0.0015;
-shadows.normalBias = 0.08;
+// High-resolution PCF soft shadows (kernel blur + PCF filtering).
+const shadows = new BABYLON.ShadowGenerator(4096, sun);
+shadows.useKernelBlur = true;
+shadows.usePercentageCloserFiltering = true;
+shadows.setDarkness(0.38);
+shadows.bias = 0.0010;
+shadows.normalBias = 0.10;
+shadows.transparencyShadow = false;
+
+// Procedural IBL environment for crisp PBR reflections.
+try {
+    const envTexture = buildStudioEnvironmentTexture();
+    scene.environmentTexture = new BABYLON.EquiRectangularCubeTexture(envTexture, scene, 256);
+    scene.environmentIntensity = 0.90;
+} catch (e) {
+    console.warn('Procedural studio environment unavailable; continuing with analytic lighting', e);
+}
+
+// ACES filmic tone mapping, gentle contrast, warm exposure.
+scene.imageProcessingConfiguration.toneMappingEnabled = true;
+scene.imageProcessingConfiguration.toneMappingType = BABYLON.ImageProcessingConfiguration.TONEMAPPING_ACES;
+scene.imageProcessingConfiguration.contrast = 1.08;
+scene.imageProcessingConfiguration.exposure = 1.05;
+scene.imageProcessingConfiguration.vignetteEnabled = false;
 
 const camera = new BABYLON.ArcRotateCamera('camera', Math.PI * 0.5, Math.PI * 0.40, 17, new BABYLON.Vector3(0, 2, 0), scene);
 camera.attachControl(canvas, true);
@@ -189,14 +250,26 @@ renderingPipeline.bloomWeight = 0.22;
 renderingPipeline.bloomScale = 0.32;
 renderingPipeline.fxaaEnabled = true;
 renderingPipeline.samples = 4;
-renderingPipeline.softParticlesEnabled = true;
 renderingPipeline.depthOfFieldEnabled = false;
-renderingPipeline.ssaoEnabled = false;
 renderingPipeline.reflectionEnabled = false;
-renderingPipeline.pixelAssaultEnabled = false;
 renderingPipeline.grainEnabled = false;
 
-scene.createDefaultLighting ? null : null;
+// Subtle Screen-Space Ambient Occlusion so feet/crates/bricks ground naturally.
+// Attached to the same camera as the default pipeline; falls back cleanly
+// when the engine lacks SSAO2 support.
+let ssaoPipeline = null;
+try {
+    if (BABYLON.SSAO2RenderingPipeline && BABYLON.SSAO2RenderingPipeline.IsSupported) {
+        ssaoPipeline = new BABYLON.SSAO2RenderingPipeline('ssao2', scene, 0.5, [camera]);
+        ssaoPipeline.totalStrength = 1.0;
+        ssaoPipeline.maxZ = 0.30;
+        ssaoPipeline.radius = 1.4;
+        ssaoPipeline.textureSamples = 8;
+        ssaoPipeline.bypassBlur = false;
+    }
+} catch (e) {
+    console.warn('SSAO pipeline unavailable; continuing without it', e);
+}
 
 // Physics-matched 90 Hz loop drives authoritative state; the render loop
 // runs at the display refresh rate and interpolates.
@@ -213,6 +286,7 @@ let sheetFilter = 'all';
 let sheetSettleTimer = null;
 let reportAutoPrimed = false;
 let arenaDrawerOpen = false;
+let characterDrawerOpen = false;
 let telemetryDrawerOpen = false;
 let currentWorldId = null;
 let currentRagdollId = null;
@@ -224,6 +298,7 @@ let sseConnected = false;
 let sseEventSource = null;
 
 let limbMeshes = new Map();   // limb name -> BABYLON.Mesh
+const meshAnchors = new Map();  // limb name -> anchor node name (pivot-anchored meshes)
 const limbBaseColors = new Map();  // limb name -> base albedo (captured at load)
 let arenaGroup = null;
 let ragdollGroup = null;
@@ -415,12 +490,15 @@ async function loadRagdoll(ragdollId) {
         const meshes = (result.meshes || []).filter(m => m.name !== '__root__');
         limbMeshes.clear();
         limbBaseColors.clear();
+        meshAnchors.clear();
         for (const m of meshes) {
             m.parent = group;
             m.isVisible = true;
             shadows.addShadowCaster(m, true);
             const role = m.name;
             limbMeshes.set(role, m);
+            const extras = (m.metadata && m.metadata.gltf && m.metadata.gltf.extras) || {};
+            if (extras.pivot === 'parent' && extras.anchor) meshAnchors.set(role, extras.anchor);
             // Clone the source material per limb so per-limb bruising/abrasion
             // tinting doesn't bleed across shared albedo materials.
             if (m.material) {
@@ -1495,16 +1573,25 @@ function connectPolling() {
 let hotReloadInFlight = null;
 function syncHotReload(state) {
     if (!state) return;
-    if (state.world_id && state.world_id !== currentWorldId && !loading.arena) {
-        if (!hotReloadInFlight) {
-            hotReloadInFlight = loadArena(state.world_id).catch(e => showAssetError(`World '${state.world_id}' failed to load`, e)).finally(() => { hotReloadInFlight = null; });
-        }
+    if (state.world_id && state.world_id !== currentWorldId && !loading.arena && !hotReloadInFlight) {
+        hotReloadInFlight = loadArena(state.world_id)
+            .catch(e => showAssetError(`World '${state.world_id}' failed to load`, e))
+            .finally(() => {
+                hotReloadInFlight = null;
+                // The first handshake frame can skip the character swap while the
+                // arena is in flight; re-check now that nothing is in flight.
+                syncHotReload(latestState);
+            });
     }
-    if (state.ragdoll_id && state.ragdoll_id !== currentRagdollId && !loading.ragdoll) {
-        if (!hotReloadInFlight) {
-            hotReloadInFlight = loadRagdoll(state.ragdoll_id).catch(e => showAssetError(`Character '${state.ragdoll_id}' failed to load`, e)).finally(() => { hotReloadInFlight = null; });
-        }
+    if (state.ragdoll_id && state.ragdoll_id !== currentRagdollId && !loading.ragdoll && !hotReloadInFlight) {
+        hotReloadInFlight = loadRagdoll(state.ragdoll_id)
+            .catch(e => showAssetError(`Character '${state.ragdoll_id}' failed to load`, e))
+            .finally(() => {
+                hotReloadInFlight = null;
+                syncHotReload(latestState);
+            });
     }
+    if (state.ragdoll_id) refreshCharacterPills();
 }
 
 // -----------------------------------------------------------------
@@ -1942,6 +2029,108 @@ function disposeOverlayEntry(visualsMap, name, vis) {
     visualsMap.delete(name);
 }
 
+// ---- TRELLIS instanced prop meshes -----------------------------------------
+// Props with a `glb` path render as the actual high-detail TRELLIS mesh
+// (embedded PBR textures) instead of the instanced overlay box. The physics
+// box (center/size/rotation) is untouched; the mesh is wrapped in a parent
+// TransformNode at the box center, with the mesh offset so its base sits on
+// the box bottom — matching the V4 3D Asset Contract (zero floating/sunken).
+const propMeshCache = new Map();   // glbPath -> { promise, meshes, failed }
+const trellisPropVisuals = new Map(); // propName -> { parent, instance }
+
+function loadPropMeshSource(glbPath) {
+    let entry = propMeshCache.get(glbPath);
+    if (entry && entry.meshes) return entry.meshes;
+    if (entry && entry.promise) return null; // still loading
+    entry = { promise: null, meshes: null, failed: false };
+    propMeshCache.set(glbPath, entry);
+    const slash = glbPath.lastIndexOf('/');
+    const dir = glbPath.slice(0, slash);
+    const file = glbPath.slice(slash + 1);
+    entry.promise = BABYLON.SceneLoader.ImportMeshAsync('', `${ASSETS_BASE}/${dir}/`, file, scene)
+        .then(result => {
+            const meshes = (result.meshes || []).filter(m => m.name !== '__root__');
+            for (const m of meshes) {
+                // Do NOT hide the source — an unpickable, invisible but still
+                // "loaded" mesh would be reused via createInstance; keep the
+                // source in the scene graph so the instanced clones stay valid.
+                m.isVisible = false;
+                m.isPickable = false;
+            }
+            entry.meshes = meshes;
+            return meshes;
+        })
+        .catch(e => {
+            entry.failed = true;
+            console.warn('TRELLIS prop failed to load', file, e);
+            return [];
+        });
+    return null;
+}
+
+function ensureTrellisPropMesh(prop) {
+    const meshes = loadPropMeshSource(prop.glb);
+    if (!meshes || !meshes.length) return null;
+
+    let vis = trellisPropVisuals.get(prop.name);
+    if (vis && vis.signature !== prop.glb) {
+        try { vis.instance.dispose(); } catch (e) {}
+        try { vis.parent.dispose(); } catch (e) {}
+        trellisPropVisuals.delete(prop.name);
+        vis = null;
+    }
+    if (!vis) {
+        const size = prop.size || [1, 1, 1];
+        const parent = new BABYLON.TransformNode('trellis-prop-' + prop.name, scene);
+        const instance = meshes[0].createInstance('trellis-prop-' + prop.name + '-instance');
+        instance.parent = parent;
+        instance.isVisible = true;
+        instance.castShadows = true;
+        instance.receiveShadows = true;
+        instance.isPickable = false;
+        // Offset the base so it sits on the box bottom (zero floating).
+        instance.position.set(0, -size[1] * 0.5, 0);
+        vis = { parent, instance, signature: prop.glb };
+        trellisPropVisuals.set(prop.name, vis);
+    }
+    const size = prop.size || [1, 1, 1];
+    vis.parent.position.set(prop.center[0], prop.center[1], prop.center[2]);
+    vis.parent.rotation = new BABYLON.Vector3(prop.angle_x || 0, 0, prop.angle_z || 0);
+    vis.instance.position.set(0, -size[1] * 0.5, 0);
+    return vis;
+}
+
+function updateTrellisPropMeshes(props) {
+    const seen = new Set();
+    for (const prop of (props || [])) {
+        seen.add(prop.name);
+        if (!prop.glb) continue;
+        const vis = ensureTrellisPropMesh(prop);
+        if (!vis) continue;
+        // Mark a resolved TRELLIS visual; updateProps skips the fallback box.
+        prop._trellisReady = true;
+    }
+    for (const [name, vis] of trellisPropVisuals) {
+        if (!seen.has(name)) {
+            try { vis.instance.dispose(); } catch (e) {}
+            try { vis.parent.dispose(); } catch (e) {}
+            trellisPropVisuals.delete(name);
+        }
+    }
+}
+
+function disposeTrellisPropMeshes() {
+    for (const [name, vis] of trellisPropVisuals) {
+        try { vis.instance.dispose(); } catch (e) {}
+        try { vis.parent.dispose(); } catch (e) {}
+    }
+    trellisPropVisuals.clear();
+    for (const [path, entry] of propMeshCache) {
+        for (const m of (entry.meshes || [])) { try { m.dispose(); } catch (e) {} }
+    }
+    propMeshCache.clear();
+}
+
 function ensurePropVisual(name, prop) {
     const color = prop.color || [0.78, 0.64, 0.36];
     const kind = prop.kind === 'barrel' ? 'barrel' : prop.kind === 'wall' ? 'wall' : 'prop';
@@ -1950,8 +2139,15 @@ function ensurePropVisual(name, prop) {
 
 function updateProps(state) {
     const seen = new Set();
+    updateTrellisPropMeshes(state.props);
     for (const prop of (state.props || [])) {
         seen.add(prop.name);
+        if (prop.glb && prop._trellisReady) {
+            // Swap the (one-frame) fallback instanced box for the TRELLIS mesh.
+            const stale = propVisuals.get(prop.name);
+            if (stale) { try { stale.instance.dispose(); } catch (e) {} propVisuals.delete(prop.name); }
+            continue;
+        }
         const vis = ensurePropVisual(prop.name, prop);
         const inst = vis.instance;
         inst.scaling.set(prop.size[0], prop.size[1], prop.size[2]);
@@ -2046,6 +2242,7 @@ function disposeDynamicOverlays() {
     for (const [name, vis] of sweeperVisuals) { try { vis.instance.dispose(); } catch (e) {} }
     boneVisuals.clear(); propVisuals.clear(); debrisVisuals.clear(); spinnerVisuals.clear(); sweeperVisuals.clear();
     // Keep the shared source meshes alive (they are lightweight and cached for reuse).
+    disposeTrellisPropMeshes();
 }
 // ---------------------------------------------------------------------------
 // Camera controller — velocity-lead chase + SmoothDamp + LOS solver + fades
@@ -2808,6 +3005,15 @@ function setArenaDrawer(open) {
     }
 }
 
+function setCharacterDrawer(open) {
+    characterDrawerOpen = !!open;
+    if (drawerCharacter) drawerCharacter.classList.toggle('hidden', !characterDrawerOpen);
+    if (pillCharacter) {
+        pillCharacter.classList.toggle('active', characterDrawerOpen);
+        pillCharacter.setAttribute('aria-expanded', String(characterDrawerOpen));
+    }
+}
+
 function setTelemetryDrawer(open) {
     telemetryDrawerOpen = !!open;
     if (drawerTelemetry) drawerTelemetry.classList.toggle('hidden', !telemetryDrawerOpen);
@@ -2819,6 +3025,7 @@ function setTelemetryDrawer(open) {
 
 function collapseDrawers() {
     setArenaDrawer(false);
+    setCharacterDrawer(false);
     setTelemetryDrawer(false);
     setHospitalSheet(false);
 }
@@ -2899,6 +3106,85 @@ async function hotReloadWorld(worldId) {
 }
 worldSelect.addEventListener('change', async () => { await hotReloadWorld(worldSelect.value); });
 
+async function hotReloadCharacter(characterId) {
+    resetImpactScene();
+    const resp = await fetch('/ragdoll/character/load', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ragdoll_id: characterId }),
+    });
+    if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}));
+        statusText.textContent = `Character load failed: ${body.error || resp.status}`;
+        return null;
+    }
+    const result = await resp.json();
+    if (aiming) endAim(true);
+    setReportOpen(false);
+    selectedBoneName = null; hoveredBoneName = null;
+    refreshCharacterPills();
+    return result;
+}
+
+async function fetchArenaPresetRegistry() {
+    // Populate the Arena Preset selector from the server registry so newly
+    // ingested arenas (e.g. TRELLIS) appear without frontend changes.
+    try {
+        const resp = await fetch('/ragdoll/worlds');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (!worldSelect || !Array.isArray(data.worlds)) return;
+        worldSelect.innerHTML = '';
+        for (const w of data.worlds) {
+            const opt = document.createElement('option');
+            opt.value = w.id;
+            opt.textContent = w.name;
+            worldSelect.appendChild(opt);
+        }
+        if (currentWorldId) worldSelect.value = currentWorldId;
+    } catch (e) { /* offline; leave select empty */ }
+}
+
+let characterRegistry = [];
+async function fetchCharacterRegistry() {
+    try {
+        const resp = await fetch('/ragdoll/characters');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (!Array.isArray(data.characters)) return;
+        characterRegistry = data.characters;
+        renderCharacterPills();
+    } catch (e) { /* offline; leave pills empty */ }
+}
+
+function renderCharacterPills() {
+    if (!characterSelect) return;
+    characterSelect.innerHTML = '';
+    for (const ch of characterRegistry) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = ch.name;
+        btn.dataset.characterId = ch.id;
+        btn.classList.toggle('active', ch.id === currentRagdollId);
+        if (!ch.available) {
+            btn.disabled = true;
+            btn.title = 'Not ingested yet — run the character ingestion pipeline first';
+        } else {
+            btn.addEventListener('click', async () => {
+                if (ch.id === currentRagdollId) return;
+                await hotReloadCharacter(ch.id);
+            });
+        }
+        characterSelect.appendChild(btn);
+    }
+}
+
+function refreshCharacterPills() {
+    for (const btn of Array.from(characterSelect ? characterSelect.querySelectorAll('button') : [])) {
+        btn.classList.toggle('active', btn.dataset.characterId === currentRagdollId);
+    }
+}
+
 async function resetFlightSilently() {
     resetImpactScene();
     if (aiming) endAim(true);
@@ -2917,6 +3203,7 @@ xrayBtn.addEventListener('click', () => toggleXray());
 
 // Pill dock toggles.
 pillArena.addEventListener('click', () => setArenaDrawer(!arenaDrawerOpen));
+pillCharacter.addEventListener('click', () => setCharacterDrawer(!characterDrawerOpen));
 pillTelemetry.addEventListener('click', () => setTelemetryDrawer(!telemetryDrawerOpen));
 pillBill.addEventListener('click', () => setHospitalSheet(!sheetOpen));
 
@@ -2987,8 +3274,17 @@ scene.onBeforeRenderObservable.add(() => {
         if (!mesh) continue;
         const parentName = LIMB_PARENT[node.name];
         const parent = parentName ? nodeByName.get(parentName) : null;
+        // Pivot-anchored (TRELLIS) meshes carry their local origin on the
+        // anatomical parent joint, so place them at the anchor joint position
+        // instead of the midpoint of the parent→child bond.
+        const anchorName = meshAnchors.get(node.name);
+        const anchorNode = anchorName ? nodeByName.get(anchorName) : null;
         let mx = node.x, my = node.y, mz = node.z;
-        if (parent) {
+        if (anchorNode) {
+            mx = anchorNode.x;
+            my = anchorNode.y;
+            mz = anchorNode.z;
+        } else if (parent) {
             mx = (node.x + parent.x) * 0.5;
             my = (node.y + parent.y) * 0.5;
             mz = (node.z + parent.z) * 0.5;
@@ -3053,6 +3349,8 @@ async function boot() {
     }
     overlay.classList.add('hidden');
     ensureSlingshotLazy();
+    await fetchArenaPresetRegistry();
+    await fetchCharacterRegistry();
     attachSlingshotInput();
     connectStream();
     startPingLoop();
@@ -3109,6 +3407,10 @@ async function boot() {
         get sampled() { return readSampled(); },
         get buffer() { return snapshotBuffer.length; },
         get sse() { return sseConnected; },
+        get currentWorldId() { return currentWorldId; },
+        get currentRagdollId() { return currentRagdollId; },
+        get hotReloadInFlight() { return !!hotReloadInFlight; },
+        get loading() { return Object.assign({}, loading); },
         get fps() { return fpsBox.textContent; },
         get network() { return Object.assign({}, network); },
         get optimistic() { return !!optimistic; },

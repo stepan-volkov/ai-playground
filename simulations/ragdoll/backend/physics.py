@@ -242,7 +242,11 @@ class Prop:
         self._color = spec.get("color")
         self.center = [float(c) * scale for c in spec["center"]]
         self.size = [float(s) * scale for s in spec["size"]]
-        self.mass = max(0.5, _prop_volume(self.size) * _PROP_DENSITY[self.kind])
+        explicit_mass = spec.get("mass")
+        if explicit_mass is not None:
+            self.mass = max(0.5, float(explicit_mass))
+        else:
+            self.mass = max(0.5, _prop_volume(self.size) * _PROP_DENSITY[self.kind])
         self.vx = 0.0
         self.vy = 0.0
         self.vz = 0.0
@@ -258,6 +262,7 @@ class Prop:
         self.settled = False
         self._settle_ticks = 0
         self.color = self._color or _PROP_COLORS.get(self.kind, (0.6, 0.5, 0.35))
+        self.glb = spec.get("glb") or None
 
     def half_extents(self):
         return (self.size[0] * 0.5, self.size[1] * 0.5, self.size[2] * 0.5)
@@ -460,9 +465,17 @@ class Physics:
     # -- world loading ---------------------------------------------------
 
     def _load_world(self, world_id, assets_dir):
-        from simulations.ragdoll.backend.world import manifest_for
-        manifest = load_world_manifest(world_id, assets_dir)
-        if manifest is None:
+        from simulations.ragdoll.backend.world import manifest_for, TRELLIS_WORLD_IDS
+        try:
+            manifest = load_world_manifest(world_id, assets_dir)
+        except FileNotFoundError:
+            if world_id in TRELLIS_WORLD_IDS:
+                raise RuntimeError(
+                    f"TRELLIS arena '{world_id}' has no manifest on disk "
+                    f"({assets_dir}/worlds/{world_id}/world_manifest.json). "
+                    "Ingest the arena first (POST /ragdoll/world/load after "
+                    "the WorldIngestor run)."
+                )
             manifest = manifest_for(world_id)
         try:
             return WorldCollider.from_manifest(manifest)
@@ -2498,7 +2511,7 @@ class Physics:
         for prop in self.props:
             if not prop.is_alive():
                 continue
-            out.append({
+            entry = {
                 "name": prop.name,
                 "kind": prop.kind,
                 "sub_kind": prop.sub_kind,
@@ -2509,7 +2522,10 @@ class Physics:
                 "angle_x": prop.angle_x,
                 "angle_z": prop.angle_z,
                 "settled": prop.settled,
-            })
+            }
+            if prop.glb:
+                entry["glb"] = prop.glb
+            out.append(entry)
         return out
 
     def debris_snapshot(self):
