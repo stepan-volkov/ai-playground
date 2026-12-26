@@ -43,8 +43,9 @@ export default class CoreEngine {
     this.engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, 2));
 
     this.scene = new Scene(this.engine);
-    // Deep charcoal / emerald backdrop
-    this.scene.clearColor = Color4.FromHexString('#050807');
+    // Deep charcoal / emerald backdrop — lifted a touch off pure black so
+    // the horizon reads as night sky instead of a void.
+    this.scene.clearColor = Color4.FromHexString('#0a110e');
 
     this._setupEnvironment();
 
@@ -65,20 +66,22 @@ export default class CoreEngine {
     // PBR Image-Based Lighting: metallic/rough surfaces on TRELLIS.2-loaded
     // .glb models pick up realistic specular highlights. Best-effort: if the
     // environment file cannot be fetched the scene still renders with the
-    // authored lights below.
+    // authored lights below. Intensity is balanced against the authored
+    // lights so gunmetal/rusted PBR reflects a plausible sky without the
+    // whole scene washing out.
     try {
       this.scene.environmentTexture = CubeTexture.CreateFromPrefilteredData(
         ENVIRONMENT_URL, this.scene,
       );
       if (typeof this.scene.environmentIntensity !== 'undefined') {
-        this.scene.environmentIntensity = 1.15;
+        this.scene.environmentIntensity = 0.9;
       }
     } catch (_) { /* keep the scene playable without IBL */ }
   }
 
   _setupLighting() {
     const hemi = new HemisphericLight('hemi', new Vector3(0, 1, 0), this.scene);
-    hemi.intensity = 0.65;
+    hemi.intensity = 0.45;
     hemi.diffuse = new Color3(0.38, 0.62, 0.42);     // muted emerald sky
     hemi.groundColor = new Color3(0.02, 0.05, 0.03);
     hemi.specular = new Color3(0.1, 0.2, 0.12);
@@ -86,33 +89,52 @@ export default class CoreEngine {
     // Cool-emerald hemispheric fill from a lower angle so dark silhouettes
     // pick up a subtle emerald tint instead of going fully black.
     const fill = new HemisphericLight('emeraldFill', new Vector3(0.4, 1, 0.5), this.scene);
-    fill.intensity = 0.35;
+    fill.intensity = 0.25;
     fill.diffuse = new Color3(0.16, 0.45, 0.30);
     fill.groundColor = new Color3(0.02, 0.05, 0.04);
     fill.specular = new Color3(0.06, 0.18, 0.12);
 
-    const sun = new DirectionalLight('sun', new Vector3(-0.35, -1, -0.22), this.scene);
-    sun.intensity = 1.35;
-    sun.diffuse = new Color3(0.94, 0.99, 0.92);
-    sun.specular = new Color3(0.28, 0.32, 0.26);
-    sun.position = new Vector3(-14, 22, -10);
+    // Low-angle moonlight key: ~30° elevation so turrets, zombies and props
+    // cast long dramatic shadows across the arena. Cool silver-white keeps
+    // the gunmetal armor reading as metal rather than warm clay.
+    const sun = new DirectionalLight('sun', new Vector3(-0.58, -0.48, -0.36), this.scene);
+    sun.intensity = 1.55;
+    sun.diffuse = new Color3(0.86, 0.92, 0.95);
+    sun.specular = new Color3(0.45, 0.5, 0.55);
+    // Anchor the shadow frustum opposite the travel direction, far enough
+    // back that every arena corner is in front of the near plane.
+    sun.position = new Vector3(38.2, 31.6, 23.7);
     this.sun = sun;
 
     // Subtle rim light from behind the battlefield so dark silhouettes pop
     // against the #050807 terrain (cool emerald).
     const rim = new DirectionalLight('rim', new Vector3(0.35, -0.9, 0.55), this.scene);
-    rim.intensity = 0.55;
+    rim.intensity = 0.45;
     rim.diffuse = new Color3(0.35, 0.95, 0.6);
     rim.specular = new Color3(0.35, 0.9, 0.55);
     rim.position = new Vector3(10, 16, 14);
   }
 
   _setupShadows() {
-    const shadow = new ShadowGenerator(1024, this.sun);
-    shadow.useBlurExponentialShadowMap = true;
-    shadow.blurKernel = 15;
-    shadow.bias = 0.0008;
-    shadow.darkness = 0.7;
+    // 2048px PCF: crisp contact-hardened-look edges with stable texel
+    // density. Bias/normalBias are calibrated so thin props (fences, barrels)
+    // neither acne nor float above the ground.
+    const shadow = new ShadowGenerator(2048, this.sun);
+    shadow.usePercentageCloserFiltering = true;
+    shadow.filteringQuality = ShadowGenerator.QUALITY_HIGH;
+    shadow.bias = 0.00035;
+    shadow.normalBias = 0.025;
+    shadow.darkness = 0.55;
+    // Fixed ortho frustum around the 64x64 arena instead of per-frame
+    // auto-extends: no shimmering as the camera orbits, and the whole map
+    // stays inside the depth range.
+    this.sun.autoUpdateExtends = false;
+    this.sun.orthoLeft = -46;
+    this.sun.orthoRight = 46;
+    this.sun.orthoTop = 46;
+    this.sun.orthoBottom = -46;
+    this.sun.shadowMinZ = 1;
+    this.sun.shadowMaxZ = 120;
     this.shadowGenerator = shadow;
   }
 

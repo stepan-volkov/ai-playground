@@ -77,12 +77,19 @@ export default class EntityRenderer {
       m.backFaceCulling = !doubleSided;
       m.alpha = alpha;
       m.disableLighting = false;
+      // Core reactor + turret muzzle point lights push the scene past the
+      // four-light default; raise the cap so none are silently dropped.
+      m.maxSimultaneousLights = 12;
       return m;
     };
     this.materials = {
       obstacle: mk('obstacle-mat', new Color3(0.07, 0.09, 0.08), new Color3(0.02, 0.06, 0.04)),
       depositAmber: mk('deposit-mat', new Color3(0.95, 0.72, 0.18), new Color3(0.75, 0.45, 0.05)),
       rangeGreen: mk('range-ring-mat', new Color3(0.0, 0.9, 0.3), new Color3(0.0, 0.55, 0.18), 0.30, true),
+      // Overlapping turret range discs must stay translucent or three
+      // stacked 0.30-alpha discs compound into an opaque green puddle that
+      // hides the terrain shader; the thin ring carries the read instead.
+      rangeDiscMat: mk('range-disc-mat', new Color3(0.0, 0.55, 0.2), new Color3(0.0, 0.28, 0.10), 0.10, true),
       vision: mk('vision-ring-mat', new Color3(0.0, 0.85, 0.45), new Color3(0.0, 0.55, 0.35), 0.18, true),
       selected: mk('selected-ring-mat', new Color3(0.05, 1.0, 0.42), new Color3(0.05, 0.95, 0.35), 0.55, true),
       crimson: mk('marker-mat', new Color3(0.95, 0.15, 0.18), new Color3(0.7, 0.1, 0.1), 1.0, false),
@@ -99,6 +106,7 @@ export default class EntityRenderer {
     m.specularColor = new Color3(0.05, 0.05, 0.05);
     m.emissiveColor = emissive;
     m.alpha = alpha;
+    m.maxSimultaneousLights = 12;
     return m;
   }
 
@@ -456,7 +464,17 @@ export default class EntityRenderer {
       entity.visionRadius = tier ? tier.vision_radius : 0.0;
 
       if (entity.head) {
-        entity.targetWorldYaw = this._aimToWorldYaw(b.aim_angle ?? 0.0);
+        // The server's authoritative aim is kept separately: turret FX
+        // override targetWorldYaw with the idle scan sweep when no zombie is
+        // in range, and snap onto the server aim the instant one is.
+        entity.serverAimYaw = this._aimToWorldYaw(b.aim_angle ?? 0.0);
+        if (!entity.turretFx) entity.targetWorldYaw = entity.serverAimYaw;
+      }
+
+      // Combat turrets get the idle-glow / scan / recoil rig once their
+      // attack range is known (tier data arrives with the first sync).
+      if (!entity.turretFx && entity.attackRange > 0 && entity.head) {
+        this._ensureTurretFx(entity);
       }
 
       if (entity.attackRange > 0 && !entity.rangeDisc) {
@@ -588,7 +606,7 @@ export default class EntityRenderer {
   _createRangeRings(entity, range) {
     if (entity.rangeDisc) this._disposeRangeRings(entity);
     const disc = MeshBuilder.CreateDisc('range-disc', { radius: range, tessellation: 48, sideOrientation: 2 }, this.scene);
-    disc.material = this.materials.rangeGreen;
+    disc.material = this.materials.rangeDiscMat;
     disc.rotation.x = -Math.PI / 2;
     disc.parent = entity.root;
     disc.position.y = 0.06;
@@ -648,6 +666,7 @@ export default class EntityRenderer {
   _disposeBuilding(entity) {
     this._disposeRangeRings(entity);
     this._disposeSelectionRings(entity);
+    this._disposeTurretFx(entity);
     try {
       if (entity.clone) this.scene.stopAnimation(entity.clone);
       if (entity.head && entity.head !== entity.clone) this.scene.stopAnimation(entity.head);
@@ -806,6 +825,9 @@ export default class EntityRenderer {
   }
 
   _updateZombieInstances(dt) {
+    // World-space positions of every live zombie — turret FX use this for
+    // the in-range scan/idle-sweep decision each frame.
+    const liveZombies = [];
     for (const [, batch] of this.zombieBatches) {
       for (const [, entity] of batch.instances) {
         const elapsed = Math.min(1, (this._now - entity.pollT) / POLL_INTERVAL_SEC);
@@ -813,6 +835,7 @@ export default class EntityRenderer {
         const iy = entity.prev.y + (entity.cur.y - entity.prev.y) * elapsed;
         entity._renderedX = ix;
         entity._renderedY = iy;
+        liveZombies.push({ x: tileToWorldX(ix), z: tileToWorldZ(iy) });
 
         // shortest-arc yaw smoothing
         let dy = entity.targetYaw - entity.yaw;
@@ -848,11 +871,257 @@ export default class EntityRenderer {
         }
       }
     }
+    this._liveZombies = liveZombies;
+  }
+
+  /* ------------------------------------------------- turret combat FX */
+
+  /**
+   * Attach the idle-glow / scan / recoil rig to a combat turret:
+   *   - an emissive neon-green optic sphere at the barrel tip (breathes with
+   *     sin(t * 2.5) even while idle, registered with the GlowLayer at the
+   *     layer's restrained intensity)
+   *   - a short-range PointLight that pulses only on shots
+   *   - spring state for the mechanical recoil kick + barrel pitch
+   */
+  _ensureTurretFx(entity) {
+    if (entity.turretFx || !entity.head) return;
+    const muzzleLocal = entity.asset?.muzzle_local ?? new Vector3(0, 0.06, 0.32);
+
+    const mat = new StandardMaterial(
+      `turret-optic-mat-${entity.root.uniqueId}`, this.scene);
+    mat.diffuseColor = new Color3(0.02, 0.12, 0.06);
+    mat.emissiveColor = Color3.FromHexString('#00ff66');
+    mat.emissiveIntensity = 0.6;
+    mat.specularColor = new Color3(0.1, 0.1, 0.1);
+    mat.maxSimultaneousLights = 12;
+
+    const optic = MeshBuilder.CreateSphere(
+      `turret-optic-${entity.root.uniqueId}`, { diameter: 0.11, segments: 8 }, this.scene);
+    optic.material = mat;
+    optic.parent = entity.head;
+    optic.position.copyFrom(muzzleLocal);
+    optic.isPickable = false;
+
+    const light = new PointLight(
+      `turret-optic-light-${entity.root.uniqueId}`, Vector3.Zero(), this.scene);
+    light.parent = entity.head;
+    light.position.copyFrom(muzzleLocal);
+    light.diffuse = Color3.FromHexString('#00ff66');
+    light.specular = new Color3(0.15, 0.8, 0.4);
+    light.intensity = 0.12;
+    light.range = 2.6;
+
+    entity.turretFx = {
+      optic,
+      mat,
+      light,
+      glowMeshes: this._glowMesh(optic),
+      phase: Math.random() * Math.PI * 2,
+      kick: 0,
+      kickVel: 0,
+      pitch: 0,
+      pitchVel: 0,
+      prevPitch: 0,
+      flashT: -1,
+      headRest: entity.head.position.clone(),
+      idleBaseYaw: entity.targetWorldYaw ?? 0,
+      hadTarget: false,
+    };
+  }
+
+  _disposeTurretFx(entity) {
+    const fx = entity?.turretFx;
+    if (!fx) return;
+    this._removeGlowMeshes(fx.glowMeshes);
+    try { fx.light.dispose(); } catch (_) { /* noop */ }
+    try { fx.optic.dispose(); } catch (_) { /* noop */ }
+    try { fx.mat.dispose(); } catch (_) { /* noop */ }
+    entity.turretFx = null;
+  }
+
+  /** True when any live zombie sits inside the turret's attack range. */
+  _hasTargetInRange(entity) {
+    if (!entity.attackRange || entity.attackRange <= 0) return false;
+    const rx = entity.root.position.x;
+    const rz = entity.root.position.z;
+    const limit = entity.attackRange + 0.4;
+    const limitSq = limit * limit;
+    for (const z of this._liveZombies ?? []) {
+      const dx = z.x - rx;
+      const dz = z.z - rz;
+      if (dx * dx + dz * dz <= limitSq) return true;
+    }
+    return false;
+  }
+
+  /**
+   * One shot fired: impulse the recoil spring (kick back along the firing
+   * axis, pitch the nose up), spike the muzzle flash and eject micro-sparks
+   * from the barrel vents.
+   */
+  _triggerTurretShot(buildingId) {
+    const entity = this.buildings.get(buildingId);
+    const fx = entity?.turretFx;
+    if (!fx) return;
+    // Spring: omega = sqrt(560) ≈ 23.7 rad/s, ~9% underdamped. Impulses
+    // v0/omega peak at ≈0.14u kick and ≈0.08rad pitch, settling in ~0.18s.
+    fx.kickVel = -3.4;
+    fx.pitchVel = 1.9;
+    fx.flashT = 0;
+    this._spawnMuzzleSparks(fx);
+  }
+
+  /** Brief emissive sparks ejecting from the barrel vents on each shot. */
+  _spawnMuzzleSparks(fx) {
+    const origin = fx.optic.getAbsolutePosition().clone();
+    const sparks = [];
+    for (let i = 0; i < 5; i++) {
+      const spark = MeshBuilder.CreateSphere(
+        `turret-vent-spark-${this._now}-${i}`, { diameter: 0.028, segments: 4 }, this.scene);
+      const mat = new StandardMaterial(`turret-vent-spark-mat-${this._now}-${i}`, this.scene);
+      mat.emissiveColor = new Color3(1.0, 0.86, 0.42);
+      mat.disableLighting = true;
+      spark.material = mat;
+      spark.position.copyFrom(origin);
+      spark.isPickable = false;
+      const ang = Math.random() * Math.PI * 2;
+      const speed = 0.5 + Math.random() * 0.9;
+      sparks.push({
+        mesh: spark,
+        mat,
+        vel: new Vector3(
+          Math.cos(ang) * speed,
+          0.9 + Math.random() * 1.1,
+          Math.sin(ang) * speed,
+        ),
+      });
+    }
+    const life = 0.28;
+    let lastT = this._now;
+    const entry = {
+      createdAt: this._now,
+      duration: life,
+      update: () => {
+        const elapsed = this._now - entry.createdAt;
+        const dt = Math.min(0.05, Math.max(0, this._now - lastT));
+        lastT = this._now;
+        const k = Math.min(1, elapsed / life);
+        try {
+          for (const s of sparks) {
+            s.vel.y -= 6.5 * dt;
+            s.mesh.position.addInPlace(s.vel.scale(dt));
+            s.mesh.scaling.setAll(Math.max(0.05, 1 - k));
+            s.mat.alpha = Math.max(0, 1 - k * 1.15);
+          }
+        } catch (_) { /* noop */ }
+        if (elapsed >= life) entry.done = true;
+      },
+      onDone: () => {
+        for (const s of sparks) {
+          try { s.mesh.dispose(); } catch (_) { /* noop */ }
+          try { s.mat.dispose(); } catch (_) { /* noop */ }
+        }
+      },
+    };
+    entry.glowRegistered = [];
+    for (const s of sparks) entry.glowRegistered.push(...this._glowMesh(s.mesh));
+    this.effects.push(entry);
+  }
+
+  /**
+   * Per-frame turret FX: recoil spring integration, positional kick along
+   * the firing axis, barrel pitch, breathing idle glow and muzzle-flash
+   * spike (~0.12s) with its PointLight pulse.
+   */
+  _updateTurretFx(entity, fx, dt) {
+    const head = entity.head;
+    if (!head) return;
+
+    // Critically-ish damped spring (slightly underdamped → mechanical settle).
+    const k = 560;
+    const c = 2 * Math.sqrt(k) * 0.9;
+    fx.kickVel += (-k * fx.kick - c * fx.kickVel) * dt;
+    fx.kick += fx.kickVel * dt;
+    fx.pitchVel += (-k * fx.pitch - c * fx.pitchVel) * dt;
+    fx.pitch += fx.pitchVel * dt;
+    fx.kick = Math.max(-0.22, Math.min(0.06, fx.kick));
+    fx.pitch = Math.max(-0.12, Math.min(0.14, fx.pitch));
+
+    // Positional kick: back along the head's world firing axis, expressed in
+    // the head's parent frame (robust to any wrapper/clone transform).
+    const yaw = this._measureNodeYaw(head);
+    const offsetWorld = new Vector3(Math.sin(yaw), 0, Math.cos(yaw)).scale(-fx.kick);
+    const parent = head.parent;
+    if (parent && parent.getWorldMatrix) {
+      const inv = parent.getWorldMatrix().clone();
+      inv.invert();
+      head.position.copyFrom(fx.headRest)
+        .addInPlace(Vector3.TransformCoordinates(offsetWorld, inv));
+    } else {
+      head.position.copyFrom(fx.headRest).addInPlace(offsetWorld);
+    }
+
+    // Barrel pitch: strip the previous pitch, apply the current one in the
+    // head-local frame (after yaw) so it never accumulates across frames.
+    let q = head.rotationQuaternion ?? Quaternion.Identity();
+    if (fx.prevPitch !== 0) {
+      q = q.multiply(Quaternion.RotationAxis(new Vector3(1, 0, 0), -fx.prevPitch));
+    }
+    if (fx.pitch !== 0) {
+      q = q.multiply(Quaternion.RotationAxis(new Vector3(1, 0, 0), fx.pitch));
+    }
+    fx.prevPitch = fx.pitch;
+    head.rotationQuaternion = q.normalize();
+
+    // Breathing idle glow: soft neon-green readiness pulse even while idle.
+    const breathe = 0.75 + 0.45 * Math.sin(this._now * 2.5 + fx.phase);
+    if (fx.flashT >= 0) {
+      // Muzzle flash spike for ~0.12s on each shot.
+      fx.flashT += dt;
+      const flashLife = 0.12;
+      if (fx.flashT < flashLife) {
+        const s = 1 - fx.flashT / flashLife;
+        fx.mat.emissiveIntensity = 0.6 + 5.5 * s;
+        fx.optic.scaling.setAll(1 + 2.6 * s);
+        fx.light.intensity = 0.12 + 2.4 * s;
+      } else {
+        fx.flashT = -1;
+        fx.mat.emissiveIntensity = breathe;
+        fx.optic.scaling.setAll(1);
+        fx.light.intensity = 0.12;
+      }
+    } else {
+      fx.mat.emissiveIntensity = breathe;
+      fx.optic.scaling.setAll(0.9 + 0.18 * breathe);
+      fx.light.intensity = 0.09 + 0.07 * breathe;
+    }
   }
 
   _updateBuildingHeads(dt) {
     for (const [, entity] of this.buildings) {
-      if (entity.head && entity.targetWorldYaw !== undefined) {
+      if (!entity.head) continue;
+      const fx = entity.turretFx;
+
+      if (fx) {
+        // Tactical radar scan when idle: ±20° gentle oscillation around the
+        // last authoritative aim; snap onto the server aim the instant a
+        // zombie enters attack range.
+        const hasTarget = this._hasTargetInRange(entity);
+        if (hasTarget) {
+          fx.hadTarget = true;
+          if (entity.serverAimYaw !== undefined) {
+            entity.targetWorldYaw = entity.serverAimYaw;
+          }
+        } else {
+          fx.hadTarget = false;
+          if (entity.serverAimYaw !== undefined) fx.idleBaseYaw = entity.serverAimYaw;
+          entity.targetWorldYaw = fx.idleBaseYaw
+            + 0.349 * Math.sin(this._now * 0.55 + fx.phase);
+        }
+      }
+
+      if (entity.targetWorldYaw !== undefined) {
         // Apply the delta in the head's LOCAL frame: a world yaw of the head
         // is the sum of every yaw-only ancestor, so rotating about the head's
         // own Y axis by the shortest arc toward the target rotates the beam
@@ -861,12 +1130,17 @@ export default class EntityRenderer {
         const currentYaw = this._measureNodeYaw(entity.head);
         let dy = wrapAngle(entity.targetWorldYaw - currentYaw);
         if (Math.abs(dy) > 0.000001) {
-          const delta = dy * Math.min(1, dt * 14);
+          // Faster turn-rate while locked on target so the snap reads crisp.
+          const rate = fx && fx.hadTarget ? 26 : 14;
+          const delta = dy * Math.min(1, dt * rate);
           const local = entity.head.rotationQuaternion ?? Quaternion.Identity();
           entity.head.rotationQuaternion = Quaternion.RotationYawPitchRoll(delta, 0, 0).multiply(local);
           entity.head.rotationQuaternion.normalize();
         }
       }
+
+      if (fx) this._updateTurretFx(entity, fx, dt);
+
       // attack-range ring pulse
       if (entity.rangeDisc && entity.attackRange > 0) {
         const pulse = 1.0 + 0.025 * Math.sin(this._now * 2.2 + entity.root.uniqueId);
@@ -929,10 +1203,26 @@ export default class EntityRenderer {
     return (state?.zombies ?? []).find((z) => z.id === id) ?? null;
   }
 
+  /** Orient a Y-axis-aligned mesh (e.g. a cylinder beam) along a direction. */
+  _alignAlongDirection(mesh, dir) {
+    const up = new Vector3(0, 1, 0);
+    const dot = up.dot(dir);
+    if (dot > 0.99999) return; // already aligned with +Y
+    if (dot < -0.99999) {
+      // straight down — flip local +Y to world -Y about the X axis
+      mesh.rotationQuaternion = Quaternion.RotationAxis(new Vector3(1, 0, 0), Math.PI);
+      return;
+    }
+    const axis = up.cross(dir).normalize();
+    mesh.rotationQuaternion = Quaternion.RotationAxis(axis, Math.acos(dot));
+  }
+
   _spawnHitEffect(ev, state) {
     const b = this._findBuilding(ev.source_id, state);
     if (!b) return;
     this._tryFireAnimation(b.id);
+    // Mechanical recoil kick + muzzle flash spike + vent sparks.
+    this._triggerTurretShot(ev.source_id);
     const zombie = this._findZombie(ev.target_id, state);
     // zombie may be gone (killed) — fall back to last event location via target zombie or nothing
     // we simply skip the beam if the zombie is already dead (it was caught in flight)
@@ -940,7 +1230,6 @@ export default class EntityRenderer {
 
     const isPulse = b.type === 'PulseCannon';
     const startX = tileToWorldX(b.x);
-    // Task spec: every shot is a bright thick neon-green glowing cylinder.
     const startZ = tileToWorldZ(b.y);
     const endX = tileToWorldX(zombie.x);
     const endZ = tileToWorldZ(zombie.y);
@@ -949,60 +1238,73 @@ export default class EntityRenderer {
     const dirX = endX - startX;
     const dirZ = endZ - startZ;
     const horiz = Math.hypot(dirX, dirZ) || 1e-6;
-    // Barrel tip — where the dual-barrel glow starts (y ~ 0.65)
-    const barrelLen = 0.38;
-    const barrel = {
-      x: startX + (dirX / horiz) * barrelLen,
-      y: 0.65,
-      z: startZ + (dirZ / horiz) * barrelLen,
-    };
+
+    // Beam origin: the turret rig's actual muzzle tip when available, else a
+    // fixed barrel-tip offset so fallback meshes still fire coherently.
+    const turretFx = this.buildings.get(ev.source_id)?.turretFx ?? null;
+    let muzzleWorld = null;
+    if (turretFx) {
+      try { muzzleWorld = turretFx.optic.getAbsolutePosition(); } catch (_) { muzzleWorld = null; }
+    }
+    const start = muzzleWorld
+      ? { x: muzzleWorld.x, y: muzzleWorld.y, z: muzzleWorld.z }
+      : {
+          x: startX + (dirX / horiz) * 0.38,
+          y: 0.65,
+          z: startZ + (dirZ / horiz) * 0.38,
+        };
     // Impact — the zombie's center mass (y ~ 0.45)
     const impact = { x: endX, y: 0.45, z: endZ };
 
-    const beamColor = new Color3(0.10, 1.0, 0.45);
-
-    // Bright, thick glowing cylinder stretched to the zombie's center mass
-    const dx = impact.x - barrel.x;
-    const dy = impact.y - barrel.y;
-    const dz = impact.z - barrel.z;
+    const dx = impact.x - start.x;
+    const dy = impact.y - start.y;
+    const dz = impact.z - start.z;
     const length = Math.hypot(dx, dy, dz) || 1e-6;
-    const beam = MeshBuilder.CreateCylinder('laser-ray', {
-      diameter: isPulse ? 0.16 : 0.14,
+    const dir = new Vector3(dx, dy, dz).normalize();
+    const midX = (start.x + impact.x) / 2;
+    const midY = (start.y + impact.y) / 2;
+    const midZ = (start.z + impact.z) / 2;
+
+    // Laser beam: bright white-hot core wrapped in a translucent neon-green
+    // outer sheath, fired from the barrel tip into the target's center mass.
+    const core = MeshBuilder.CreateCylinder('laser-ray-core', {
+      diameter: isPulse ? 0.07 : 0.05,
+      height: length,
+      tessellation: 8,
+    }, this.scene);
+    const coreMat = new StandardMaterial('laser-ray-core-mat', this.scene);
+    coreMat.diffuseColor = new Color3(1.0, 1.0, 0.96);
+    coreMat.emissiveColor = new Color3(1.0, 0.99, 0.92);
+    coreMat.disableLighting = true;
+    core.material = coreMat;
+    core.position.set(midX, midY, midZ);
+    this._alignAlongDirection(core, dir);
+    core.isPickable = false;
+
+    const sheath = MeshBuilder.CreateCylinder('laser-ray-sheath', {
+      diameter: isPulse ? 0.2 : 0.13,
       height: length,
       tessellation: 10,
     }, this.scene);
-    const beamMat = new StandardMaterial('laser-ray-mat', this.scene);
-    beamMat.diffuseColor = beamColor;
-    beamMat.emissiveColor = beamColor;
-    beamMat.disableLighting = true;
-    beam.material = beamMat;
-    beam.position.set(
-      (barrel.x + impact.x) / 2,
-      (barrel.y + impact.y) / 2,
-      (barrel.z + impact.z) / 2,
-    );
-    const dir = new Vector3(dx, dy, dz).normalize();
-    const up = new Vector3(0, 1, 0);
-    const dot = up.dot(dir);
-    if (dot > 0.99999) {
-      // barrel nearly straight up — no rotation needed (default up axis)
-    } else if (dot < -0.99999) {
-      // straight down — flip local +Y to world -Y about the X axis
-      beam.rotationQuaternion = Quaternion.RotationAxis(new Vector3(1, 0, 0), Math.PI);
-    } else {
-      const axis = up.cross(dir).normalize();
-      beam.rotationQuaternion = Quaternion.FromAxisAngle(axis, Math.acos(dot));
-    }
-    beam.isPickable = false;
+    const sheathMat = new StandardMaterial('laser-ray-sheath-mat', this.scene);
+    sheathMat.diffuseColor = new Color3(0.0, 0.9, 0.36);
+    sheathMat.emissiveColor = new Color3(0.0, 0.85, 0.34);
+    sheathMat.disableLighting = true;
+    sheathMat.alpha = 0.5;
+    sheathMat.backFaceCulling = false;
+    sheath.material = sheathMat;
+    sheath.position.set(midX, midY, midZ);
+    this._alignAlongDirection(sheath, dir);
+    sheath.isPickable = false;
 
-    // Bright green muzzle flash sphere at the barrel tip
-    const muzzle = MeshBuilder.CreateSphere('muzzle-flash', { diameter: 0.24, segments: 8 }, this.scene);
+    // Bright muzzle flash sphere at the barrel tip
+    const muzzle = MeshBuilder.CreateSphere('muzzle-flash', { diameter: 0.22, segments: 8 }, this.scene);
     const muzzleMat = new StandardMaterial('muzzle-mat', this.scene);
-    muzzleMat.diffuseColor = new Color3(0.55, 1.0, 0.72);
-    muzzleMat.emissiveColor = new Color3(0.32, 1.0, 0.55);
+    muzzleMat.diffuseColor = new Color3(0.75, 1.0, 0.85);
+    muzzleMat.emissiveColor = new Color3(0.55, 1.0, 0.7);
     muzzleMat.disableLighting = true;
     muzzle.material = muzzleMat;
-    muzzle.position.set(barrel.x, barrel.y, barrel.z);
+    muzzle.position.set(start.x, start.y, start.z);
     muzzle.isPickable = false;
 
     // Spark burst at the impact point — glowing streaks radiating outward
@@ -1034,9 +1336,9 @@ export default class EntityRenderer {
     sparkCore.position.set(impact.x, impact.y, impact.z);
     sparkCore.isPickable = false;
 
-    const life = 0.18; // 150–200 ms fade
-    const materials = [beamMat, muzzleMat, sparkMat, sparkCoreMat];
-    const meshes = [beam, muzzle, sparkCore, ...sparkMeshes];
+    const life = 0.15; // beam fades cleanly over ~0.15s
+    const materials = [coreMat, sheathMat, muzzleMat, sparkMat, sparkCoreMat];
+    const meshes = [core, sheath, muzzle, sparkCore, ...sparkMeshes];
     const entry = {
       createdAt: this._now,
       duration: life,
@@ -1047,7 +1349,8 @@ export default class EntityRenderer {
         const elapsed = this._now - entry.createdAt;
         const k = Math.min(1, elapsed / life);
         try {
-          beamMat.alpha = 1 - k;
+          coreMat.alpha = Math.max(0, 1 - k * 1.1);
+          sheathMat.alpha = Math.max(0, 0.5 * (1 - k));
           muzzleMat.alpha = Math.max(0, 1 - k * 1.35);
           muzzle.scaling.setAll(1 + k * 0.9);
           sparkCoreMat.alpha = Math.max(0, 1 - k * 1.2);
