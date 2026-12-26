@@ -1,0 +1,12 @@
+{
+  "core": {
+    "file": "core.glb"
+  },
+  "laser_turret": {
+    "file": "turret_laser.glb",
+    "head": "head"
+  },
+  "zombie_shambler": {
+    "file": "zombie_shambler.glb"
+  }
+}

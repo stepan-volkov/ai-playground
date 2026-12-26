@@ -22,6 +22,8 @@ def _suite_args(target):
         return ["tests/ragdoll/"]
     if target == "solar-system":
         return ["tests/solar_system/"]
+    if target == "biodefense":
+        return ["tests/biodefense/"]
     raise ValueError(f"Unknown test target: {target!r}")
 
 
@@ -38,6 +40,8 @@ def _coverage_source(target):
         # The routes module is only exercised in the subprocess server, never
         # in-process, so it stays out of the coverage source.
         return ["simulations.solar_system"]
+    if target == "biodefense":
+        return ["simulations.biodefense", "server.routes.biodefense"]
     raise ValueError(f"Unknown test target: {target!r}")
 
 
@@ -51,7 +55,7 @@ def _has_coverage():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("target", choices=["all", "ragdoll", "solar-system"])
+    parser.add_argument("target", choices=["all", "ragdoll", "solar-system", "biodefense"])
     parser.add_argument("pytest_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
 

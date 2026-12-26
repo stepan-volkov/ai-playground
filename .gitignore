@@ -28,6 +28,7 @@ solar_system/texture_cache/
 server/assets/
 simulations/solar_system/assets/
 simulations/ragdoll/assets/
+simulations/biodefense/backend/save_data/
 
 # JavaScript dependencies and build caches
 node_modules/
@@ -51,3 +52,6 @@ Thumbs.db
 *.log
 
 # Ignoring files does not remove already-tracked files from Git.
+
+# Raw 1024-resolution TRELLIS.2 assets (optimized outputs are committed instead)
+simulations/biodefense/frontend/assets/raw/

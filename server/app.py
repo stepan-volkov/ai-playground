@@ -10,7 +10,7 @@ from flask import Flask, redirect
 
 app = Flask(__name__)
 
-_SIMULATIONS = ('solar-system', 'ragdoll')
+_SIMULATIONS = ('solar-system', 'ragdoll', 'biodefense')
 
 
 def _lan_ip():
@@ -38,6 +38,8 @@ _solar_registered = False
 _solar_started = False
 _ragdoll_registered = False
 _ragdoll_started = False
+_biodefense_registered = False
+_biodefense_started = False
 
 
 def start_solar_system():
@@ -74,6 +76,23 @@ def start_ragdoll_simulation():
     return _ragdoll_started
 
 
+def start_biodefense_simulation():
+    """Register the biodefense blueprint and start its simulation.
+
+    Idempotent: safe to call from both the CLI entrypoint and the
+    in-process test harness. Returns True when the simulation is available.
+    """
+    global _biodefense_registered, _biodefense_started
+    from server.routes.biodefense import biodefense_bp, init_simulation
+
+    if not _biodefense_registered:
+        app.register_blueprint(biodefense_bp)
+        _biodefense_registered = True
+    if not _biodefense_started:
+        _biodefense_started = init_simulation()
+    return _biodefense_started
+
+
 def register_solar_system_routes():
     """Register the solar-system blueprint and start its simulation."""
     return start_solar_system()
@@ -82,6 +101,11 @@ def register_solar_system_routes():
 def register_ragdoll_routes():
     """Register the ragdoll blueprint and start its simulation."""
     return start_ragdoll_simulation()
+
+
+def register_biodefense_routes():
+    """Register the biodefense blueprint and start its simulation."""
+    return start_biodefense_simulation()
 
 
 def main():
@@ -97,7 +121,7 @@ def main():
     parser.add_argument(
         '--simulation',
         default='all',
-        choices=('solar-system', 'ragdoll', 'all'),
+        choices=('solar-system', 'ragdoll', 'biodefense', 'all'),
         help='Which simulation to expose (default: all)',
     )
     args = parser.parse_args()
@@ -110,6 +134,9 @@ def main():
     if args.simulation in ('ragdoll', 'all'):
         start_ragdoll_simulation()
         selected.append('ragdoll')
+    if args.simulation in ('biodefense', 'all'):
+        start_biodefense_simulation()
+        selected.append('biodefense')
     _root_target = f'/{selected[0]}/' if selected else '/'
 
     print(f"Starting shared server on port {args.port}")

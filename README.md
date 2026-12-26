@@ -12,7 +12,8 @@ A server-heavy, thin-client architecture for browser-based simulations.
 │   └── routes/
 │       ├── __init__.py
 │       ├── solar_system.py   # Solar system simulation routes
-│       └── ragdoll.py        # Ragdoll launch & fall routes
+│       ├── ragdoll.py        # Ragdoll launch & fall routes
+│       └── biodefense.py     # Biodefense simulation routes
 │
 ├── simulations/               # Self-contained simulations
 │   ├── solar_system/
@@ -26,7 +27,7 @@ A server-heavy, thin-client architecture for browser-based simulations.
 │   │       ├── index.html
 │   │       └── src/
 │   │           └── index.js
-│   └── ragdoll/              # Ragdoll launch & fall (V2)
+│   ├── ragdoll/              # Ragdoll launch & fall (V2)
 │       ├── backend/
 │       │   ├── __init__.py
 │       │   ├── models.py     # Anatomical nodes, radii, masses, bones, constants
@@ -37,6 +38,16 @@ A server-heavy, thin-client architecture for browser-based simulations.
 │           ├── index.html    # 2D canvas viewer + controls HUD
 │           └── src/
 │               └── index.js
+│   └── biodefense/          # Zombie tower defense
+│       ├── backend/
+│       │   ├── config.py     # Strict zombie/building/core tiers
+│       │   ├── maps.py       # Map presets (obstacles, deposits, waves)
+│       │   ├── models.py     # Pydantic request/response/snapshot schemas
+│       │   ├── pathfinding.py# Cached A* + crowd separation
+│       │   ├── saves.py      # File-backed save slots (gitignored data)
+│       │   └── simulation.py # 60 Hz engine: fog, waves, combat
+│       └── frontend/
+│           └── index.html    # Dark tactical viewer + controls
 │
 ├── tests/                     # Tests
 │   ├── solar_system/         # Solar system unit and integration tests
@@ -49,6 +60,7 @@ A server-heavy, thin-client architecture for browser-based simulations.
 │   │   ├── test_obstacles.py
 │   │   ├── test_damage.py
 │   │   └── test_api.py
+│   ├── biodefense/          # Biodefense unit and integration tests
 │   └── end_to_end/           # Browser tests, grouped by simulation
 │       └── solar_system/
 │           ├── conftest.py
@@ -59,8 +71,9 @@ A server-heavy, thin-client architecture for browser-based simulations.
 └── AGENTS.md                  # Project guidelines
 ```
 
-Generated artifacts are not committed: `texture_cache/`, `backend/assets/`, and
-`server/assets/` are created on demand and ignored by git.
+Generated artifacts are not committed: `texture_cache/`, `backend/assets/`,
+`server/assets/`, and `simulations/biodefense/backend/save_data/` are
+created on demand and ignored by git.
 
 ## Architecture
 
@@ -88,6 +101,9 @@ make test solar-system        # or make test-solar-system
 
 # Run ragdoll tests only
 make test ragdoll             # or make test-ragdoll
+
+# Run biodefense tests only
+make test biodefense         # or make test-biodefense
 
 # Run end-to-end tests
 make test end-to-end
@@ -124,16 +140,21 @@ make run solar-system
 
 # Start with only the ragdoll simulation
 make run ragdoll
+
+# Start with only the biodefense simulation
+make run biodefense
 ```
 
 The default bind host is `0.0.0.0`, so the simulations are reachable from
 other devices on the same network (e.g.
-`http://<this-machine-LAN-IP>:5000/solar-system/` and
-`http://<this-machine-LAN-IP>:5000/ragdoll/`; the startup log prints the LAN
-URLs). Pass `--host 127.0.0.1` (e.g.
+`http://<this-machine-LAN-IP>:5000/solar-system/`,
+`http://<this-machine-LAN-IP>:5000/ragdoll/`, and
+`http://<this-machine-LAN-IP>:5000/biodefense/`; the startup log prints the
+LAN URLs). Pass `--host 127.0.0.1` (e.g.
 `python3 -m server.app --host 127.0.0.1`) to bind to localhost only.
-`--simulation solar-system` / `--simulation ragdoll` / `--simulation all`
-controls which simulations are exposed (default: `all`).
+`--simulation solar-system` / `--simulation ragdoll` /
+`--simulation biodefense` / `--simulation all` controls which
+simulations are exposed (default: `all`).
 The default port is `5000`; override it for any `make run` target with the
 `PORT` environment variable, e.g. `make run ragdoll PORT=5003`.
 

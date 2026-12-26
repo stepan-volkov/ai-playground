@@ -12,3 +12,15 @@ playwright
 black
 flake8
 isort
+
+# Biodefense simulation
+pydantic>=2.0
+pathfinding
+
+# GLB asset optimization tooling (scripts/optimize_glb.py, scripts/split_turret_glb.py)
+trimesh>=4.0
+pyvista>=0.44
+shapely>=2.0
+networkx>=3.0
+rtree>=1.0
+mapbox-earcut>=1.0
