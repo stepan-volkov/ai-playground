@@ -1,12 +1,91 @@
 {
   "core": {
-    "file": "core.glb"
+    "file": "core.glb",
+    "scale": 1.7,
+    "y_offset": 0.0,
+    "rotation_y": 0.0
   },
   "laser_turret": {
     "file": "turret_laser.glb",
-    "head": "head"
+    "head": "head",
+    "scale": 1.26,
+    "y_offset": 0.0,
+    "rotation_y": 0.0
+  },
+  "turret_laser": {
+    "file": "turret_laser.glb",
+    "head": "head",
+    "scale": 1.26,
+    "y_offset": 0.0,
+    "rotation_y": 0.0
   },
   "zombie_shambler": {
-    "file": "zombie_shambler.glb"
-  }
+    "file": "zombie_shambler.glb",
+    "scale": 0.7,
+    "y_offset": 0.0,
+    "rotation_y": 0.0
+  },
+  "prop_debris": {
+    "file": null,
+    "scale": 0.55,
+    "y_offset": 0.0,
+    "rotation_y": 0.0
+  },
+  "prop_tree": {
+    "file": null,
+    "scale": 0.85,
+    "y_offset": 0.0,
+    "rotation_y": 0.0
+  },
+  "prop_house": {
+    "file": null,
+    "scale": 1.5,
+    "y_offset": 0.0,
+    "rotation_y": 0.0
+  },
+  "prop_car": {
+    "file": null,
+    "scale": 1.15,
+    "y_offset": 0.0,
+    "rotation_y": 0.0
+  },
+  "prop_wall": {
+    "file": null,
+    "scale": 1.6,
+    "y_offset": 0.0,
+    "rotation_y": 0.0
+  },
+  "prop_rock": {
+    "file": null,
+    "scale": 0.6,
+    "y_offset": 0.0,
+    "rotation_y": 0.0
+  },
+  "_raw_bounds_units": {
+    "core": {
+      "w": 0.997793,
+      "h": 0.786523,
+      "d": 0.998344
+    },
+    "turret_laser": {
+      "w": 0.652435,
+      "h": 1.000822,
+      "d": 0.6525
+    },
+    "zombie_shambler": {
+      "w": 0.439833,
+      "h": 1.000608,
+      "d": 0.244187
+    }
+  },
+  "_split_notes": {
+    "turret_laser": "split at neck collar (split_y=0.1740, mean_r=0.0492); base node keeps world coords, head node pivots at the collar; 152,056 base faces / 98,462 head faces; 737 cap faces added"
+  },
+  "_aim_convention": {
+    "backend_aim_angle": "atan2(zombie.y - (b.y + 0.5), zombie.x - (b.x + 0.5)) in tile space",
+    "world_yaw": "world yaw (rotation.y) that points a mesh's forward +Z at the zombie = math.PI / 2 - aim_angle, since the tile-to-world mapping cancels the offset in the direction vector (cos/sin) and Babylon's +Z forward is (sin yaw, 0, cos yaw)",
+    "measured_at_runtime": "The .glb root carries the glTF AUTO handedness bake plus this manifest rotation_y offset. EntityRenderer measures the head's exact parent world yaw at runtime (_measureNodeYaw) and rotates the head's local quaternion by the shortest-arc delta toward the target world yaw \u2014 the manifest rotation_y is never re-applied at draw time.",
+    "zombie_yaw": "Zombies use the unchanged convention: instance.rotation.y = atan2(vx, vy) + batch.rotationY."
+  },
+  "_aim_convention_note": "Do NOT re-apply rotation_y in the renderer \u2014 it is baked into the cloned root; only the head yaw is derived at runtime."
 }

@@ -6,8 +6,8 @@
  *   - crisp glowing emerald grid lines (one per tile)
  *   - an animated radar sweep pulse radially from the Command Core
  *   - tile hover highlight
- *   - organic, noise-edged pitch-black fog-of-war patches (RawTexture
- *     rebuilt only when fog_version changes)
+ *   - animated multi-octave FBM smoke/mist fog-of-war (RawTexture rebuilt
+ *     only when fog_version changes)
  */
 
 import { RawTexture, ShaderMaterial, Vector2 } from '@babylonjs/core';
@@ -64,6 +64,17 @@ float valueNoise(vec2 p) {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 5; i++) {
+        v += a * valueNoise(p);
+        p = p * 2.03 + vec2(7.31, -3.17);
+        a *= 0.5;
+    }
+    return v;
+}
+
 float gridLineMask(float x, float y) {
     float lw = 0.045;  
     float ax = abs(x - 0.5);
@@ -114,16 +125,41 @@ void main(void) {
     }
 
     
+    // ---- fog of war: animated FBM smoke over the unexplored region ----
     vec2 fogUv = tile / uGridSize;
-    float fog = texture2D(uFogTexture, fogUv).r;
+    float revealed = texture2D(uFogTexture, fogUv).r;
 
-    
     float edgeNoise = valueNoise(worldXZ * 3.1 + 37.0) * 0.55 + 0.45;
-    fog = smoothstep(0.42, 0.58, fog * edgeNoise + 0.18);
-    vec3 fogColor = vec3(0.0);
-    vec3 color = mix(fogColor, base, fog);
+    float visibility = smoothstep(0.42, 0.58, revealed * edgeNoise + 0.18);
 
-    
+    // Deep charcoal-black / bio-emerald smoke plumes in the unexplored zone.
+    // Two counter-scrolling FBM layers (different scale + drift) so the haze
+    // reads as living toxic fog rather than a flat cutout.
+    float plumeA = fbm(worldXZ * 0.34 + vec2(uTime * 0.055, uTime * 0.035));
+    float plumeB = fbm(worldXZ * 0.22 - vec2(uTime * 0.075, -uTime * 0.045) + vec2(41.7, 13.2));
+    float smoke = clamp(plumeA * 0.62 + plumeB * 0.55, 0.0, 1.0);
+
+    vec3 fogDeep = vec3(0.012, 0.024, 0.020);    // #030605
+    vec3 fogEmerald = vec3(0.043, 0.102, 0.070);  // #0b1a12
+    vec3 fogColor = mix(fogDeep, fogEmerald, smoke);
+    fogColor *= 0.82 + 0.36 * plumeA;  // denser cores in the deep interior
+
+    // Along the visibility boundary: turbulent wispy tendrils + a soft, faint
+    // emerald rim scatter where radar/tower light penetrates the mist.
+    float band = smoothstep(0.15, 0.32, visibility) * (1.0 - smoothstep(0.48, 0.65, visibility));
+    float tendrils = fbm(worldXZ * 1.15 + vec2(uTime * 0.115, -uTime * 0.07) + vec2(91.7, 5.3));
+    float wisp = band * smoothstep(0.30, 0.68, tendrils);
+    fogColor += emerald * wisp * 0.18;
+
+    float rimScatter = band * (1.0 - visibility) * smoothstep(0.35, 0.75, plumeB);
+    fogColor += emerald * rimScatter * 0.42;
+
+    // Subtle drifting mist wisps over the dark boundary
+    float mist = band * fbm(worldXZ * 0.60 + vec2(uTime * 0.09, uTime * 0.06) + vec2(17.9, 88.1));
+    fogColor += emerald * mist * 0.12;
+
+    vec3 color = mix(fogColor, base, visibility);
+
     color = mix(fogColor, color, insideGrid);
 
     gl_FragColor = vec4(color, 1.0);

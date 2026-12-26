@@ -73,3 +73,61 @@ def test_map_layout_contracts(preset_id):
         assert wave.spawns  # at least one group
         total += wave.total_count()
     assert total > 0
+
+
+def test_all_presets_have_props():
+    for preset_id, preset in MAP_PRESETS.items():
+        assert preset.props, f"{preset_id} must ship prop scenery"
+
+
+@pytest.mark.parametrize("preset_id", list(MAP_PRESETS))
+def test_props_are_valid_and_consistent(preset_id):
+    preset = MAP_PRESETS[preset_id]
+    size = preset.grid_size
+    seen_tiles = set()
+    obstacle_tiles = {
+        (ox + dx, oy + dy)
+        for oy, ox, w, h in ((o.y, o.x, o.w, o.h) for o in preset.obstacles)
+        for dy in range(h)
+        for dx in range(w)
+    }
+    core_xy = tuple(preset.core_pos)
+    deposit_tiles = {(d.x, d.y) for d in preset.gold_deposits}
+
+    for prop in preset.props:
+        # tile inside grid, unique, not on obstacle/deposit/core
+        assert 0 <= prop.x < size
+        assert 0 <= prop.y < size
+        tile = (prop.x, prop.y)
+        assert tile not in seen_tiles, (
+            f"{preset_id}: duplicate prop tile {tile}")
+        seen_tiles.add(tile)
+        assert tile not in obstacle_tiles
+        assert tile not in deposit_tiles
+        assert tile != core_xy
+        # blocking props must be part of the blocked set
+        if prop.blocking:
+            assert tile in preset.blocked_tiles()
+        assert prop.glb_key == f"prop_{prop.prop_type}"
+        # rotation_y is radians; recorded values are small, sane angles
+        assert abs(prop.rotation_y) <= 2 * math.pi
+
+
+@pytest.mark.parametrize("preset_id", list(MAP_PRESETS))
+def test_presets_have_house_and_wall_props(preset_id):
+    preset = MAP_PRESETS[preset_id]
+    props = preset.props
+    types = {p.prop_type for p in props}
+    assert "wall" in types, (
+        f"{preset_id}: expected at least one ruined-wall prop")
+    assert "house" in types, (
+        f"{preset_id}: expected at least one ruined-house prop")
+    assert len(props) >= 5, f"{preset_id}: expected >= 5 props"
+
+
+def test_test_arena_has_showcase_props():
+    preset = get_map("test_arena")
+    types = {p.prop_type for p in preset.props}
+    # showcase chokepoints: wall + car + tree + house + debris
+    assert {"wall", "car", "tree", "house", "debris"} <= types
+    assert len(preset.props) >= 5

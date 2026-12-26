@@ -16,13 +16,20 @@
 
 import {
   Mesh, MeshBuilder, TransformNode, Vector3, Color3, Color4,
-  StandardMaterial, DynamicTexture, InstancedMesh,
+  StandardMaterial, DynamicTexture, InstancedMesh, Quaternion, PointLight,
 } from '@babylonjs/core';
 import { GRID_SIZE, tileToWorldX, tileToWorldZ } from './CoreEngine.js';
 
 const WORLD_HALF = GRID_SIZE / 2;
 
 const POLL_INTERVAL_SEC = 0.5;
+
+/** Wrap an angle to [-PI, PI). */
+function wrapAngle(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
 
 const ZOMBIE_SHAPES = {
   shambler: { diameter: 0.34, height: 0.78, radius: 0.17, tint: new Color3(0.20, 0.62, 0.20) },
@@ -46,6 +53,7 @@ export default class EntityRenderer {
 
     this.obstacles = [];
     this.deposits = [];                // { mesh(root), x, y, amount }
+    this.props = [];                   // { instance, x, y, glbKey, propType, blocking }
     this.coreEntity = null;            // { root, asset, ring, ringMat, disc, discMat }
     this.buildings = new Map();        // id -> entity
     this.zombieBatches = new Map();    // archetype -> { source, material, instances: Map(id -> entity) }
@@ -104,6 +112,40 @@ export default class EntityRenderer {
     this.assets = assets instanceof Map ? assets : new Map(Object.entries(assets ?? {}));
   }
 
+  /** Register the GlowLayer — the neon core, lasers and sparks bloom through it. */
+  setGlowLayer(glow) {
+    this._glowLayer = glow ?? null;
+  }
+
+  /** Glow every mesh under a root; returns the registered meshes. */
+  _glowRoot(root) {
+    if (!this._glowLayer || !root) return [];
+    const registered = new Set();
+    const meshes = root.getChildMeshes ? root.getChildMeshes(true) : [root];
+    for (const mesh of meshes) {
+      try {
+        this._glowLayer.addIncludedOnlyMesh(mesh);
+        registered.add(mesh);
+      } catch (_) { /* noop */ }
+    }
+    return [...registered];
+  }
+
+  _glowMesh(mesh) {
+    if (!this._glowLayer || !mesh) return [];
+    try {
+      this._glowLayer.addIncludedOnlyMesh(mesh);
+      return [mesh];
+    } catch (_) { return []; }
+  }
+
+  _removeGlowMeshes(meshes) {
+    if (!this._glowLayer || !meshes) return;
+    for (const mesh of meshes) {
+      try { this._glowLayer.removeIncludedOnlyMesh(mesh); } catch (_) { /* noop */ }
+    }
+  }
+
   dispose() {
     this._disposeMapGeometry();
     this._disposeCore();
@@ -114,8 +156,12 @@ export default class EntityRenderer {
         try { entity.instance.dispose(); } catch (_) { /* noop */ }
         if (entity.flashMesh) { try { entity.flashMesh.dispose(); } catch (_) { /* noop */ } }
       }
-      try { batch.source.dispose(); } catch (_) { /* noop */ }
-      try { batch.material.dispose(); } catch (_) { /* noop */ }
+      // glb-backed batches share the record's source mesh/materials — only
+      // dispose what the batch owns.
+      if (batch.ownedSource) {
+        try { batch.source.dispose(); } catch (_) { /* noop */ }
+        try { batch.material.dispose(); } catch (_) { /* noop */ }
+      }
     }
     this.zombieBatches = new Map();
     for (const marker of this.threatMarkers) {
@@ -177,13 +223,67 @@ export default class EntityRenderer {
       root.isVisible = false;
       this.deposits.push({ mesh: root, x: d.x, y: d.y, amount: d.amount });
     }
+
+    // Stationary props: instanced per glb_key so identical prop types share
+    // a single InstancedMesh source (shared geometry + material, one draw).
+    for (const p of mapData.props ?? []) {
+      this._placeProp(p);
+    }
   }
 
   _disposeMapGeometry() {
     for (const o of this.obstacles) { try { o.mesh.dispose(); } catch (_) { /* noop */ } }
     for (const d of this.deposits) { try { d.mesh.dispose(); } catch (_) { /* noop */ } }
+    for (const p of this.props) { try { p.instance.dispose(); } catch (_) { /* noop */ } }
     this.obstacles = [];
     this.deposits = [];
+    this.props = [];
+  }
+
+  /** Deterministic per-tile yaw for organic props (no authored rotation). */
+  _organicRotation(x, y) {
+    const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+    return (s - Math.floor(s)) * Math.PI * 2;
+  }
+
+  _placeProp(p) {
+    const record = this.assets.get(p.glb_key);
+    if (!record || !record.meshes?.length) return;
+    const source = record.meshes[0];
+    const instance = new InstancedMesh(`prop-${p.x}-${p.y}`, source);
+    instance.isPickable = false;
+    instance.isVisible = false;
+
+    const isOrganic = ['tree', 'debris', 'rock'].includes(p.prop_type);
+    let rotationY = p.rotation_y ?? 0.0;
+    if (!rotationY && isOrganic) rotationY = this._organicRotation(p.x, p.y);
+    // wall / car / house take their authored rotation verbatim
+
+    const scale = record.scale ?? 1.0;
+    instance.scaling.set(
+      scale * source.scaling.x,
+      scale * source.scaling.y,
+      scale * source.scaling.z,
+    );
+    // pivot_y already includes the manifest y_offset (the loader re-pivots
+    // the wrapper so the model bottom sits at y_offset in world space).
+    instance.position.set(
+      tileToWorldX(p.x) + (record.pivot_x ?? 0),
+      (record.pivot_y ?? 0),
+      tileToWorldZ(p.y) + (record.pivot_z ?? 0),
+    );
+    instance.rotation.y = rotationY;
+
+    this.props.push({
+      instance, x: p.x, y: p.y, glbKey: p.glb_key, propType: p.prop_type,
+      blocking: p.blocking !== false,
+    });
+  }
+
+  syncProps(revealedSet) {
+    for (const p of this.props) {
+      p.instance.isVisible = revealedSet.has(`${p.x},${p.y}`);
+    }
   }
 
   _makeDepositMesh(amount) {
@@ -238,6 +338,12 @@ export default class EntityRenderer {
       if (this.coreEntity.clone) this.scene.stopAnimation(this.coreEntity.clone);
       this.scene.stopAnimation(this.coreEntity.root);
     } catch (_) { /* noop */ }
+    this._removeGlowMeshes(this.coreEntity.glowMeshes);
+    this.coreEntity.glowMeshes = null;
+    if (this.coreEntity.light) {
+      try { this.coreEntity.light.dispose(); } catch (_) { /* noop */ }
+      this.coreEntity.light = null;
+    }
     try { this.coreEntity.root.dispose(); } catch (_) { /* noop */ }
     this.coreEntity = null;
   }
@@ -246,6 +352,7 @@ export default class EntityRenderer {
     if (this.coreEntity && this.coreEntity.asset === asset) {
       this.coreEntity.root.position.set(tileToWorldX(core.x), 0, tileToWorldZ(core.y));
       this.coreEntity.hpRatio = core.hp / Math.max(1, core.max_hp);
+      if (this.coreEntity.light) this.coreEntity.light.position.set(0, 1.05, 0);
       return;
     }
 
@@ -256,12 +363,12 @@ export default class EntityRenderer {
     const cloned = asset ? this._cloneAssetRoot(asset, 'core-body') : null;
     if (cloned) {
       cloned.parent = root;
-      cloned.position.set(0, 0, 0);
-      // remember the animated child so we can stop it before disposal
+      // The clone keeps the wrapper's bottom-pivot position baked in by the
+      // asset loader — do NOT re-zero it — so the model sits flush on the ground.
       this.coreEntityClone = cloned;
     } else {
       // procedural fallback
-      const mat = this._newMat('core-fallback-mat', new Color3(0.05, 0.08, 0.07), new Color3(1.0, 0.62, 0.1), 1.0);
+      const mat = this._newMat('core-fallback-mat', new Color3(0.05, 0.10, 0.06), new Color3(0.08, 0.9, 0.38), 1.0);
       const base = MeshBuilder.CreateCylinder('core-base', { diameter: 0.68, height: 0.4, tessellation: 16 }, this.scene);
       base.position.y = 0.2;
       base.material = mat;
@@ -281,6 +388,15 @@ export default class EntityRenderer {
       tip.isPickable = false;
     }
 
+    // Neon-green reactor core light — the core vents and nearby towers catch it.
+    const light = new PointLight('core-reactor-light', new Vector3(0, 1.05, 0), this.scene);
+    light.parent = root;
+    light.diffuse = new Color3(0.0, 1.0, 0.4);
+    light.specular = new Color3(0.0, 0.75, 0.3);
+    light.intensity = 1.9;
+    light.range = 9;
+    light.position = new Vector3(0, 1.05, 0);
+
     const ringMat = this._newMat('core-ring-mat', new Color3(1.0, 0.62, 0.1), new Color3(0.85, 0.5, 0.08), 0.2);
     const ring = MeshBuilder.CreateTorus('core-ring', { diameter: 1.4, thickness: 0.04, tessellation: 48 }, this.scene);
     ring.material = ringMat;
@@ -295,6 +411,8 @@ export default class EntityRenderer {
     disc.parent = root;
     disc.isPickable = false;
 
+    const glowMeshes = this._glowRoot(root);
+    // the fallback-mesh path glows the same way (Meshes are children of root)
     this.coreEntity = {
       root,
       asset,
@@ -303,6 +421,8 @@ export default class EntityRenderer {
       disc,
       hpRatio: core.hp / Math.max(1, core.max_hp),
       clone: this.coreEntityClone ?? null,
+      light,
+      glowMeshes,
     };
     this.coreEntityClone = null;
   }
@@ -336,7 +456,7 @@ export default class EntityRenderer {
       entity.visionRadius = tier ? tier.vision_radius : 0.0;
 
       if (entity.head) {
-        entity.targetYaw = this._aimToWorldYaw(b.aim_angle);
+        entity.targetWorldYaw = this._aimToWorldYaw(b.aim_angle ?? 0.0);
       }
 
       if (entity.attackRange > 0 && !entity.rangeDisc) {
@@ -360,9 +480,38 @@ export default class EntityRenderer {
     this.selectedId = selectedId;
   }
 
+  /**
+   * Exact world-space yaw for a building.
+   *
+   * Backend convention (simulation.py): aim_angle = atan2(dz, dx) in tile space,
+   * where dx = zombie.x − (b.x + 0.5) and dz = zombie.y − (b.y + 0.5). Tile space
+   * maps to world space 1:1 (constant offset cancels), so the world direction is
+   * (cos a, 0, sin a). Babylon's yaw (rotation.y) is the yaw of the forward (+Z)
+   * axis — forward = (sin yaw, 0, cos yaw) — so the world yaw that points +Z
+   * along that direction is atan2(cos a, sin a) = π/2 − a.
+   *
+   * The manifest rotation_y offset is NOT added here: it is baked into the
+   * cloned .glb root's rotationQuaternion, and the head's local yaw is derived
+   * from the measured parent world yaw (see _measureNodeYaw / _createBuilding).
+   */
   _aimToWorldYaw(aimAngle) {
-    // backend: aim_angle = atan2(dy, dx) in tile space
     return Math.PI / 2 - aimAngle;
+  }
+
+  /**
+   * Exact world-space yaw of a node's forward (+Z) axis, measured from its
+   * (forced) world matrix — never trusts an assumed hierarchy or AUTO bake.
+   */
+  _measureNodeYaw(node) {
+    node.computeWorldMatrix(true);
+    const m = node.getWorldMatrix();
+    if (m && Vector3.TransformCoordinates) {
+      const fwd = Vector3.TransformCoordinates(new Vector3(0, 0, 1), m);
+      return Math.atan2(fwd.x, fwd.z);
+    }
+    const q = node.rotationQuaternion ?? null;
+    if (q) return q.toEulerAngles().y;
+    return node.rotation?.y ?? 0;
   }
 
   _createBuilding(b, tier, asset) {
@@ -373,20 +522,25 @@ export default class EntityRenderer {
 
     if (asset) {
       const cloned = this._cloneAssetRoot(asset, `building-${b.id}-body`);
-      cloned.position.set(0, 0, 0);
       cloned.parent = root;
       root._cloneRef = cloned;
       // Resolve the turret head in the cloned hierarchy. Clone children keep
       // the originals' names prefixed with '<clone root>.', so match the
-      // basename rather than the full node name.
+      // basename, and prefer the explicit "head" match so a wrapper node or
+      // a similarly-named mesh can never land in the rotating slot.
       const headName = asset.head?.name ?? null;
+      const cloneNodes = cloned.getChildTransformNodes(true);
+      const want = (headName ?? 'head').toLowerCase();
       if (headName) {
-        head = cloned.getChildTransformNodes(true).find(
-          (n) => n.name === headName || n.name.endsWith(`.${headName}`),
+        head = cloneNodes.find(
+          (n) => n.name === headName || n.name.endsWith(`.${headName}`) || n.name.toLowerCase().includes(want),
         ) ?? null;
       }
       if (!head) {
-        head = cloned.getChildTransformNodes(true).find(
+        head = cloneNodes.find((n) => (n.name ?? '').toLowerCase().includes('head')) ?? null;
+      }
+      if (!head) {
+        head = cloneNodes.find(
           (n) => /(head|turret|gun|barrel|muzzle)/i.test(n.name ?? ''),
         ) ?? null;
       }
@@ -418,8 +572,7 @@ export default class EntityRenderer {
       hpRatio: 1,
       attackRange: tier ? tier.attack_range : 0.0,
       visionRadius: tier ? tier.vision_radius : 0.0,
-      targetYaw: 0,
-      lastYaw: 0,
+      targetWorldYaw: this._aimToWorldYaw(b.aim_angle ?? 0.0),
       rangeDisc: null,
       rangeRing: null,
       selectedGroup: null,
@@ -526,6 +679,28 @@ export default class EntityRenderer {
 
   _ensureBatch(archetype) {
     if (this.zombieBatches.has(archetype)) return this.zombieBatches.get(archetype);
+    // Prefer the glb asset when its configured tier maps to one — the source
+    // mesh is then shared by every live zombie of this archetype.
+    const glbKey = this.config?.zombie_types?.[archetype]?.glb_key ?? null;
+    const asset = glbKey ? this.assets.get(glbKey) : null;
+    // Loaded .glb assets only — procedural fallback records (multi-mesh shapes
+    // we can't batch into a single InstancedMesh) fall through to capsules.
+    if (asset && !asset.fallback && asset.meshes?.length) {
+      const source = asset.meshes[0];
+      const batch = {
+        source,
+        material: null,           // shared with the hidden asset root
+        instances: new Map(),
+        ownedSource: false,
+        scale: asset.scale ?? 1.0,
+        rotationY: asset.rotation_y ?? 0.0,
+        pivotY: asset.pivot_y ?? 0.0,
+        pivotX: asset.pivot_x ?? 0.0,
+        pivotZ: asset.pivot_z ?? 0.0,
+      };
+      this.zombieBatches.set(archetype, batch);
+      return batch;
+    }
     const shape = ZOMBIE_SHAPES[archetype] ?? ZOMBIE_SHAPES.shambler;
     const material = this._newMat(`zombie-batch-mat-${archetype}`, shape.tint.clone().multiply(0.32), shape.tint.clone().multiply(0.62), 1.0);
     const source = MeshBuilder.CreateCapsule(`zombie-${archetype}-source`, {
@@ -538,7 +713,17 @@ export default class EntityRenderer {
     source.material = material;
     source.castShadows = true;
     source.isPickable = false;
-    const batch = { source, material, instances: new Map() };
+    const batch = {
+      source,
+      material,
+      instances: new Map(),
+      ownedSource: true,
+      scale: 1.0,
+      rotationY: 0.0,
+      pivotY: 0.0,
+      pivotX: 0.0,
+      pivotZ: 0.0,
+    };
     this.zombieBatches.set(archetype, batch);
     return batch;
   }
@@ -552,13 +737,19 @@ export default class EntityRenderer {
       keepIds.add(z.id);
       let entity = batch.instances.get(z.id);
 
+      const baseScale = ZOMBIE_SCALE[z.type] ?? 1.0;
+      const scale = baseScale * (batch.scale ?? 1.0);
       if (!entity) {
         const instance = new InstancedMesh(`zombie-${z.id}`, batch.source);
         instance.isPickable = false;
         instance.castShadows = true;
-        const scale = ZOMBIE_SCALE[z.type] ?? 1.0;
         instance.scaling.setAll(scale);
-        instance.position.set(tileToWorldX(z.x), 0, tileToWorldZ(z.y));
+        instance.rotation.y = (batch.rotationY ?? 0.0);
+        instance.position.set(
+          tileToWorldX(z.x) + (batch.pivotX ?? 0.0),
+          (batch.pivotY ?? 0.0),
+          tileToWorldZ(z.y) + (batch.pivotZ ?? 0.0),
+        );
         const curPos = { x: z.x, y: z.y };
         entity = {
           instance,
@@ -595,6 +786,7 @@ export default class EntityRenderer {
         if (entity.flashMesh) entity.flashMesh.isVisible = entity.instance.isVisible;
       }
       entity.instance.scaling.setAll(entity.scale);
+      entity.instance.rotation.y = entity.yaw + (batch.rotationY ?? 0.0);
     }
 
     for (const [archetype, batch] of this.zombieBatches) {
@@ -627,10 +819,14 @@ export default class EntityRenderer {
         while (dy > Math.PI) dy -= Math.PI * 2;
         while (dy < -Math.PI) dy += Math.PI * 2;
         entity.yaw += dy * Math.min(1, dt * 10);
-        entity.instance.rotation.y = entity.yaw;
+        entity.instance.rotation.y = entity.yaw + (batch.rotationY ?? 0.0);
 
         const bob = Math.sin(this._now * 6.4 + entity.bobPhase) * 0.025;
-        entity.instance.position.set(tileToWorldX(ix), bob, tileToWorldZ(iy));
+        entity.instance.position.set(
+          tileToWorldX(ix) + (batch.pivotX ?? 0.0),
+          (batch.pivotY ?? 0.0) + bob,
+          tileToWorldZ(iy) + (batch.pivotZ ?? 0.0),
+        );
 
         // hit-flash overlay
         if (entity.hitFlash > 0 || entity.flashMesh) {
@@ -656,11 +852,20 @@ export default class EntityRenderer {
 
   _updateBuildingHeads(dt) {
     for (const [, entity] of this.buildings) {
-      if (entity.head && entity.targetYaw !== undefined) {
-        let dy = entity.targetYaw - entity.head.rotation.y;
-        while (dy > Math.PI) dy -= Math.PI * 2;
-        while (dy < -Math.PI) dy += Math.PI * 2;
-        entity.head.rotation.y += dy * Math.min(1, dt * 14);
+      if (entity.head && entity.targetWorldYaw !== undefined) {
+        // Apply the delta in the head's LOCAL frame: a world yaw of the head
+        // is the sum of every yaw-only ancestor, so rotating about the head's
+        // own Y axis by the shortest arc toward the target rotates the beam
+        // along the exact world direction — regardless of the AUTO handedness
+        // conversion, manifest rotation_y, or any wrapper hierarchy.
+        const currentYaw = this._measureNodeYaw(entity.head);
+        let dy = wrapAngle(entity.targetWorldYaw - currentYaw);
+        if (Math.abs(dy) > 0.000001) {
+          const delta = dy * Math.min(1, dt * 14);
+          const local = entity.head.rotationQuaternion ?? Quaternion.Identity();
+          entity.head.rotationQuaternion = Quaternion.RotationYawPitchRoll(delta, 0, 0).multiply(local);
+          entity.head.rotationQuaternion.normalize();
+        }
       }
       // attack-range ring pulse
       if (entity.rangeDisc && entity.attackRange > 0) {
@@ -678,6 +883,9 @@ export default class EntityRenderer {
   _updateCore(dt) {
     if (!this.coreEntity) return;
     const pulse = 1.0 + 0.06 * Math.sin(this._now * 2.6);
+    if (this.coreEntity.light) {
+      this.coreEntity.light.intensity = 1.85 + 0.75 * Math.sin(this._now * 2.4);
+    }
     if (this.coreEntity.ring) {
       this.coreEntity.ring.scaling.setAll(pulse);
       this.coreEntity.ringMat.alpha = 0.16 + 0.10 * Math.sin(this._now * 2.6);
@@ -732,38 +940,132 @@ export default class EntityRenderer {
 
     const isPulse = b.type === 'PulseCannon';
     const startX = tileToWorldX(b.x);
+    // Task spec: every shot is a bright thick neon-green glowing cylinder.
     const startZ = tileToWorldZ(b.y);
     const endX = tileToWorldX(zombie.x);
     const endZ = tileToWorldZ(zombie.y);
 
-    const beam = MeshBuilder.CreateLines('beam', [
-      new Vector3(startX, 0.62, startZ),
-      new Vector3(endX, 0.5, endZ),
-    ], this.scene);
-    beam.color = isPulse ? new Color3(1.0, 0.68, 0.15) : new Color3(0.35, 1.0, 0.55);
-    beam.alpha = 0.95;
-    const impact = MeshBuilder.CreateSphere('beam-impact', { diameter: 0.22, segments: 6 }, this.scene);
-    impact.material = this._newMat('beam-impact-mat', new Color3(1.0, 0.9, 0.6), new Color3(0.95, 0.8, 0.4), 0.95);
-    impact.position.set(endX, 0.5, endZ);
-    impact.isPickable = false;
+    // Horizontal direction (world space) from the turret to the zombie.
+    const dirX = endX - startX;
+    const dirZ = endZ - startZ;
+    const horiz = Math.hypot(dirX, dirZ) || 1e-6;
+    // Barrel tip — where the dual-barrel glow starts (y ~ 0.65)
+    const barrelLen = 0.38;
+    const barrel = {
+      x: startX + (dirX / horiz) * barrelLen,
+      y: 0.65,
+      z: startZ + (dirZ / horiz) * barrelLen,
+    };
+    // Impact — the zombie's center mass (y ~ 0.45)
+    const impact = { x: endX, y: 0.45, z: endZ };
 
-    const life = 0.22;
+    const beamColor = new Color3(0.10, 1.0, 0.45);
+
+    // Bright, thick glowing cylinder stretched to the zombie's center mass
+    const dx = impact.x - barrel.x;
+    const dy = impact.y - barrel.y;
+    const dz = impact.z - barrel.z;
+    const length = Math.hypot(dx, dy, dz) || 1e-6;
+    const beam = MeshBuilder.CreateCylinder('laser-ray', {
+      diameter: isPulse ? 0.16 : 0.14,
+      height: length,
+      tessellation: 10,
+    }, this.scene);
+    const beamMat = new StandardMaterial('laser-ray-mat', this.scene);
+    beamMat.diffuseColor = beamColor;
+    beamMat.emissiveColor = beamColor;
+    beamMat.disableLighting = true;
+    beam.material = beamMat;
+    beam.position.set(
+      (barrel.x + impact.x) / 2,
+      (barrel.y + impact.y) / 2,
+      (barrel.z + impact.z) / 2,
+    );
+    const dir = new Vector3(dx, dy, dz).normalize();
+    const up = new Vector3(0, 1, 0);
+    const dot = up.dot(dir);
+    if (dot > 0.99999) {
+      // barrel nearly straight up — no rotation needed (default up axis)
+    } else if (dot < -0.99999) {
+      // straight down — flip local +Y to world -Y about the X axis
+      beam.rotationQuaternion = Quaternion.RotationAxis(new Vector3(1, 0, 0), Math.PI);
+    } else {
+      const axis = up.cross(dir).normalize();
+      beam.rotationQuaternion = Quaternion.FromAxisAngle(axis, Math.acos(dot));
+    }
+    beam.isPickable = false;
+
+    // Bright green muzzle flash sphere at the barrel tip
+    const muzzle = MeshBuilder.CreateSphere('muzzle-flash', { diameter: 0.24, segments: 8 }, this.scene);
+    const muzzleMat = new StandardMaterial('muzzle-mat', this.scene);
+    muzzleMat.diffuseColor = new Color3(0.55, 1.0, 0.72);
+    muzzleMat.emissiveColor = new Color3(0.32, 1.0, 0.55);
+    muzzleMat.disableLighting = true;
+    muzzle.material = muzzleMat;
+    muzzle.position.set(barrel.x, barrel.y, barrel.z);
+    muzzle.isPickable = false;
+
+    // Spark burst at the impact point — glowing streaks radiating outward
+    const sparkMat = new StandardMaterial('spark-mat', this.scene);
+    sparkMat.diffuseColor = new Color3(1.0, 0.92, 0.55);
+    sparkMat.emissiveColor = new Color3(0.95, 0.8, 0.35);
+    sparkMat.disableLighting = true;
+    const sparkMeshes = [];
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2 + 0.35;
+      const spark = MeshBuilder.CreateCylinder('spark', { diameter: 0.04, height: 0.36, tessellation: 5 }, this.scene);
+      spark.material = sparkMat;
+      spark.position.set(
+        impact.x + Math.cos(ang) * 0.08,
+        impact.y,
+        impact.z + Math.sin(ang) * 0.08,
+      );
+      spark.rotation.z = Math.PI / 2.2;
+      spark.rotation.y = -ang;
+      spark.isPickable = false;
+      sparkMeshes.push(spark);
+    }
+    const sparkCore = MeshBuilder.CreateSphere('spark-core', { diameter: 0.2, segments: 6 }, this.scene);
+    const sparkCoreMat = new StandardMaterial('spark-core-mat', this.scene);
+    sparkCoreMat.diffuseColor = new Color3(1.0, 0.95, 0.6);
+    sparkCoreMat.emissiveColor = new Color3(1.0, 0.9, 0.5);
+    sparkCoreMat.disableLighting = true;
+    sparkCore.material = sparkCoreMat;
+    sparkCore.position.set(impact.x, impact.y, impact.z);
+    sparkCore.isPickable = false;
+
+    const life = 0.18; // 150–200 ms fade
+    const materials = [beamMat, muzzleMat, sparkMat, sparkCoreMat];
+    const meshes = [beam, muzzle, sparkCore, ...sparkMeshes];
     const entry = {
       createdAt: this._now,
       duration: life,
-      meshes: [beam, impact],
+      meshes,
+      materials,
+      glowRegistered: [],
       update: () => {
         const elapsed = this._now - entry.createdAt;
         const k = Math.min(1, elapsed / life);
-        try { beam.alpha = 0.95 * (1 - k); } catch (_) { /* noop */ }
-        try { impact.scaling.setAll(0.6 + 0.9 * k); } catch (_) { /* noop */ }
+        try {
+          beamMat.alpha = 1 - k;
+          muzzleMat.alpha = Math.max(0, 1 - k * 1.35);
+          muzzle.scaling.setAll(1 + k * 0.9);
+          sparkCoreMat.alpha = Math.max(0, 1 - k * 1.2);
+          sparkCore.scaling.setAll(0.75 + k * 2.0);
+          sparkMat.alpha = Math.max(0, 1 - k * 1.25);
+          for (const spark of sparkMeshes) spark.scaling.setAll(0.9 + k * 1.5);
+        } catch (_) { /* noop */ }
         if (elapsed >= life) entry.done = true;
       },
       onDone: () => {
-        try { beam.dispose(); } catch (_) { /* noop */ }
-        try { impact.dispose(); } catch (_) { /* noop */ }
+        this._removeGlowMeshes(entry.glowRegistered);
+        for (const mesh of meshes) { try { mesh.dispose(); } catch (_) { /* noop */ } }
+        for (const mat of materials) { try { mat.dispose(); } catch (_) { /* noop */ } }
       },
     };
+    // Neon register: beam / muzzle / sparks must bloom via the GlowLayer
+    entry.glowRegistered = [];
+    for (const mesh of meshes) entry.glowRegistered.push(...this._glowMesh(mesh));
     this.effects.push(entry);
   }
 

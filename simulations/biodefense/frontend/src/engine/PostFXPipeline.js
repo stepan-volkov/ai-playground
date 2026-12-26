@@ -26,6 +26,11 @@ export default class PostFXPipeline {
     p.samples = 4;
     p.fxaaEnabled = true;
 
+    // Subtle sharpen pass on top of upscaling/AA so 3D edges, grid lines and
+    // TRELLIS.2 textures read as ultra-sharp on Retina displays
+    p.sharpenEnabled = true;
+    if (p.sharpen) p.sharpen.edgeAmount = 0.25;
+
     // ACES tone mapping + gentle exposure — keeps bloom from clipping
     p.imageProcessing.toneMappingEnabled = true;
     p.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
@@ -48,7 +53,7 @@ export default class PostFXPipeline {
     p.ssaoEnabled = false;
 
     this.glow = new GlowLayer('glow', scene);
-    this.glow.intensity = 0.45;
+    this.glow.intensity = 0.75;
     this.glow.blurKernelSize = 24;
 
     this.camera = camera;

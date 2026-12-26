@@ -17,7 +17,7 @@ import math
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from simulations.biodefense.backend.config import CORE_UPGRADES, ZOMBIE_TYPES
-from simulations.biodefense.backend.models import GoldDeposit
+from simulations.biodefense.backend.models import GoldDeposit, StationaryProp
 
 GRID_SIZE = 64
 
@@ -104,6 +104,7 @@ class MapPreset(BaseModel):
     obstacles: list[ObstacleRect]
     core_pos: tuple[int, int]
     gold_deposits: list[GoldDeposit]
+    props: list[StationaryProp] = []
     spawn_zones: list[SpawnZone]
     starting_gold: int = Field(ge=0)
     waves: list[WaveSpec]
@@ -148,6 +149,21 @@ class MapPreset(BaseModel):
                 raise ValueError("deposit must not sit inside an obstacle")
             if (deposit.x, deposit.y) == (cx, cy):
                 raise ValueError("deposit must not sit on the core tile")
+        prop_tiles: set[tuple[int, int]] = set()
+        for prop in self.props:
+            if prop.x < 0 or prop.y < 0 or prop.x >= size or prop.y >= size:
+                raise ValueError("prop out of bounds")
+            if (prop.x, prop.y) in obstacles:
+                raise ValueError("prop must not sit inside an obstacle")
+            if (prop.x, prop.y) == (cx, cy):
+                raise ValueError("prop must not sit on the core tile")
+            for deposit in self.gold_deposits:
+                if (deposit.x, deposit.y) == (prop.x, prop.y):
+                    raise ValueError("prop must not sit on a deposit tile")
+                    break
+            if (prop.x, prop.y) in prop_tiles:
+                raise ValueError("two props cannot share a tile")
+            prop_tiles.add((prop.x, prop.y))
         # Seed balance: >= 1 deposit inside the core's initial vision radius
         # and >= 1 richer deposit hidden in a dark patch.
         initial_vision = CORE_UPGRADES[0].vision_radius
@@ -178,6 +194,9 @@ class MapPreset(BaseModel):
         for rect in self.obstacles:
             for tx, ty in rect.tiles():
                 blocked.add((tx, ty))
+        for prop in self.props:
+            if prop.blocking:
+                blocked.add((prop.x, prop.y))
         return blocked
 
     def is_blocked(self, x: int, y: int) -> bool:
@@ -185,6 +204,9 @@ class MapPreset(BaseModel):
             if rect.x <= x < rect.x + rect.w:
                 if rect.y <= y < rect.y + rect.h:
                     return True
+        for prop in self.props:
+            if prop.blocking and prop.x == x and prop.y == y:
+                return True
         return False
 
     def is_walkable(self, x: int, y: int) -> bool:
@@ -236,6 +258,18 @@ _OUTPOST = MapPreset(
         GoldDeposit(x=10, y=54, amount=300),
         GoldDeposit(x=53, y=53, amount=340),
         GoldDeposit(x=58, y=34, amount=240),
+    ],
+    props=[
+        StationaryProp(x=33, y=27, prop_type="wall", glb_key="prop_wall",
+                       blocking=True),
+        StationaryProp(x=20, y=44, prop_type="tree", glb_key="prop_tree",
+                       blocking=False),
+        StationaryProp(x=9, y=33, prop_type="house", glb_key="prop_house",
+                       blocking=False),
+        StationaryProp(x=46, y=52, prop_type="car", glb_key="prop_car",
+                       rotation_y=1.57, blocking=False),
+        StationaryProp(x=44, y=20, prop_type="debris", glb_key="prop_debris",
+                       blocking=False),
     ],
     spawn_zones=[
         SpawnZone(id="north", x=28, y=0, w=8, h=3),
@@ -297,6 +331,20 @@ _TWIN = MapPreset(
         GoldDeposit(x=7, y=58, amount=270),
         GoldDeposit(x=55, y=55, amount=310),
     ],
+    props=[
+        StationaryProp(x=19, y=31, prop_type="wall", glb_key="prop_wall",
+                       blocking=True),
+        StationaryProp(x=37, y=31, prop_type="wall", glb_key="prop_wall",
+                       blocking=True),
+        StationaryProp(x=12, y=44, prop_type="car", glb_key="prop_car",
+                       rotation_y=1.57, blocking=False),
+        StationaryProp(x=54, y=44, prop_type="tree", glb_key="prop_tree",
+                       blocking=False),
+        StationaryProp(x=22, y=44, prop_type="debris", glb_key="prop_debris",
+                       blocking=False),
+        StationaryProp(x=46, y=16, prop_type="house", glb_key="prop_house",
+                       blocking=False),
+    ],
     spawn_zones=[
         SpawnZone(id="north", x=26, y=0, w=8, h=3),
         SpawnZone(id="west", x=0, y=28, w=3, h=8),
@@ -347,6 +395,18 @@ _CROSS = MapPreset(
         GoldDeposit(x=4, y=32, amount=290),
         GoldDeposit(x=58, y=32, amount=310),
         GoldDeposit(x=32, y=58, amount=330),
+    ],
+    props=[
+        StationaryProp(x=33, y=27, prop_type="wall", glb_key="prop_wall",
+                       blocking=True),
+        StationaryProp(x=7, y=32, prop_type="car", glb_key="prop_car",
+                       rotation_y=1.57, blocking=False),
+        StationaryProp(x=47, y=32, prop_type="house", glb_key="prop_house",
+                       blocking=False),
+        StationaryProp(x=31, y=57, prop_type="tree", glb_key="prop_tree",
+                       blocking=False),
+        StationaryProp(x=31, y=7, prop_type="debris", glb_key="prop_debris",
+                       blocking=False),
     ],
     spawn_zones=[
         SpawnZone(id="north", x=29, y=0, w=6, h=3),
@@ -412,6 +472,20 @@ _TEST_ARENA = MapPreset(
         GoldDeposit(x=2, y=2, amount=450),
         GoldDeposit(x=58, y=55, amount=500),
         GoldDeposit(x=2, y=55, amount=520),
+    ],
+    props=[
+        StationaryProp(x=18, y=32, prop_type="wall", glb_key="prop_wall",
+                       blocking=True),
+        StationaryProp(x=44, y=41, prop_type="wall", glb_key="prop_wall",
+                       blocking=True),
+        StationaryProp(x=48, y=46, prop_type="car", glb_key="prop_car",
+                       rotation_y=1.57, blocking=False),
+        StationaryProp(x=56, y=20, prop_type="tree", glb_key="prop_tree",
+                       blocking=False),
+        StationaryProp(x=21, y=50, prop_type="house", glb_key="prop_house",
+                       blocking=False),
+        StationaryProp(x=8, y=21, prop_type="debris", glb_key="prop_debris",
+                       blocking=False),
     ],
     spawn_zones=[
         SpawnZone(id="north", x=28, y=0, w=8, h=3),

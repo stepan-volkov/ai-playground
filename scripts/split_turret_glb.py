@@ -29,7 +29,9 @@ import trimesh.visual
 
 
 def _load_single_geometry(path: Path) -> trimesh.Trimesh:
-    loaded = trimesh.load(str(path))
+    # Never process/fix the loaded mesh: keep vertex normals, UV seams,
+    # and full-resolution PBR textures as shipped by the source asset.
+    loaded = trimesh.load(str(path), process=False)
     if isinstance(loaded, trimesh.Scene):
         geoms = list(loaded.geometry.values())
     else:
@@ -138,6 +140,93 @@ def _world_bounds(scene: trimesh.Scene):
     return flat.bounds[0], flat.bounds[1]
 
 
+def _verify_split_scene(out_path, cx, split_y, cz) -> None:
+    """Re-load the exported GLB and print the scene graph node names.
+
+    Verifies that the exported file explicitly contains two distinct named
+    child nodes, "base" (lower tripod) and "head" (upper weapon housing),
+    with "head" positioned at the neck-joint pivot (cx, split_y, cz) and its
+    vertices in that local frame.
+    """
+    exported = trimesh.load(str(out_path), process=False)
+    if not isinstance(exported, trimesh.Scene):
+        raise SystemExit("exported turret GLB is not a Scene")
+
+    node_names = set(exported.graph.nodes)
+    if "base" not in node_names:
+        raise SystemExit("exported scene is missing the 'base' node")
+    if "head" not in node_names:
+        raise SystemExit("exported scene is missing the 'head' node")
+    geometry_nodes = set(exported.graph.nodes_geometry)
+    if "base" not in geometry_nodes or "head" not in geometry_nodes:
+        raise SystemExit("'base' and 'head' must carry geometry")
+
+    print()
+    print("=== Exported scene graph ===")
+    for name in sorted(geometry_nodes):
+        tf, geom_name = exported.graph.get(name)
+        geom = exported.geometry[geom_name]
+        print(
+            f"  node {name!r}: {len(geom.faces)} faces, "
+            f"{len(geom.vertices)} verts, translation "
+            f"({tf[0, 3]:.4f}, {tf[1, 3]:.4f}, {tf[2, 3]:.4f})"
+        )
+
+    # The two nodes must be distinct nodes carrying distinct geometry.
+    base_tf, base_geom_name = exported.graph.get("base")
+    head_tf, head_geom_name = exported.graph.get("head")
+    if base_geom_name == head_geom_name:
+        raise SystemExit("'base' and 'head' must carry distinct geometry")
+
+    if not np.allclose(
+        [base_tf[0, 3], base_tf[1, 3], base_tf[2, 3]], [0.0, 0.0, 0.0],
+        atol=1e-4,
+    ):
+        raise SystemExit(
+            "base node must be stationary at the origin, got "
+            f"({base_tf[0, 3]:.4f}, {base_tf[1, 3]:.4f}, {base_tf[2, 3]:.4f})"
+        )
+
+    # head node: translation == collar point
+    if not np.allclose(
+        [head_tf[0, 3], head_tf[1, 3], head_tf[2, 3]], [cx, split_y, cz],
+        atol=1e-4,
+    ):
+        raise SystemExit(
+            "head node translation must be the collar "
+            f"({cx:.4f}, {split_y:.4f}, {cz:.4f}), got "
+            f"({head_tf[0, 3]:.4f}, {head_tf[1, 3]:.4f}, {head_tf[2, 3]:.4f})"
+        )
+
+    base_faces = len(exported.geometry[base_geom_name].faces)
+    head_geom = exported.geometry[head_geom_name]
+    head_y = head_geom.vertices[:, 1]
+
+    # head vertices must live in the collar-local frame: the cut plane maps
+    # to local y == 0 and everything else is above it.
+    if head_y.min() > 1e-5:
+        raise SystemExit(
+            f"head local frame is wrong: min y = {head_y.min():.6f} "
+            "(expected ~0)"
+        )
+    if head_y.max() <= 0.0:
+        raise SystemExit(
+            "head local frame has no geometry above the cut plane")
+
+    print(f"  base node: {base_faces} faces (stationary, world coords)")
+    print(
+        f"  head node: {len(head_geom.faces)} faces, local pivot "
+        f"(0, 0, 0) at collar ({cx:.4f}, {split_y:.4f}, {cz:.4f})"
+    )
+    print(
+        f"  head local frame: y [{head_y.min():.4f}, {head_y.max():.4f}]  "
+        f"x [{head_geom.vertices[:, 0].min():.4f}, "
+        f"{head_geom.vertices[:, 0].max():.4f}]  "
+        f"z [{head_geom.vertices[:, 2].min():.4f}, "
+        f"{head_geom.vertices[:, 2].max():.4f}]"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Split the turret model into base + head nodes"
@@ -219,6 +308,8 @@ def main() -> None:
     scene.add_geometry(head_geom, node_name="head", transform=transform)
     scene.export(str(out_path), file_type="glb")
 
+    _verify_split_scene(out_path, cx, split_y, cz)
+
     after_bytes = out_path.stat().st_size
     after_faces = len(base_capped.faces) + len(head_capped.faces)
 
@@ -240,14 +331,17 @@ def main() -> None:
     )
     print()
 
-    # Before/after stats for all three optimized assets.
-    print("=== Optimized assets (before / after) ===")
-    for asset, before in [
-        ("core.glb", None),
-        ("turret_laser.glb", (before_faces, before_bytes)),
-        ("zombie_shambler.glb", None),
+    # Before/after stats for all three final assets. The turret's output
+    # is the --out file (the raw input is the "before"); core/zombie were
+    # copied verbatim into the same directory as the turret output.
+    print("=== Final assets (before / after) ===")
+    out_dir = out_path.parent
+    for asset, before, after_path in [
+        ("core.glb", None, out_dir / "core.glb"),
+        ("turret_laser.glb", (before_faces, before_bytes), out_path),
+        ("zombie_shambler.glb", None, out_dir / "zombie_shambler.glb"),
     ]:
-        path = args.asset_glb.parent / asset
+        path = after_path
         if not path.exists():
             continue
         after = trimesh.load(str(path))

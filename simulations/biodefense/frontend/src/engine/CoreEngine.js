@@ -6,7 +6,7 @@
 
 import {
   Engine, Scene, Color3, Color4, HemisphericLight, DirectionalLight,
-  ShadowGenerator, MeshBuilder, Vector3,
+  ShadowGenerator, MeshBuilder, Vector3, CubeTexture,
 } from '@babylonjs/core';
 
 export const GRID_SIZE = 64;
@@ -17,13 +17,11 @@ export const tileToWorldZ = (tile) => tile + 0.5 - WORLD_HALF;
 export const worldToTileX = (worldX) => Math.floor(worldX + WORLD_HALF);
 export const worldToTileZ = (worldZ) => Math.floor(worldZ + WORLD_HALF);
 
-/** Mobile-friendly hardware scaling cap (cheaper on phones/tablets). */
-function pickHardwareScaling() {
-  const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-  const narrow = window.innerWidth < 900;
-  if (coarse || narrow) return 2.0;
-  return Math.min(1.5, Math.max(1, window.devicePixelRatio || 1));
-}
+// The canonical pre-filtered environment (the same one Babylon ships for its
+// default environment) so metallic/rough PBR materials pick up a plausible
+// sky instead of looking flat. If the fetch fails the scene still renders
+// with the authored lights — the PBR boost is best-effort, never blocking.
+const ENVIRONMENT_URL = 'https://assets.babylonjs.com/core/environments/environmentSpecular.env';
 
 export default class CoreEngine {
   /**
@@ -31,12 +29,24 @@ export default class CoreEngine {
    */
   constructor(canvas) {
     this.canvas = canvas;
-    this.engine = new Engine(canvas, true, { antialias: true, stencil: true });
-    this.engine.setHardwareScalingLevel(pickHardwareScaling());
+    // preserveDrawingBuffer + stencil + antialias + adaptToDeviceRatio make
+    // Retina/iPhone displays render at their native resolution instead of a
+    // blurred upscaled frame.
+    this.engine = new Engine(
+      canvas,
+      true,
+      { preserveDrawingBuffer: true, stencil: true, antialias: true },
+      true,
+    );
+    // Native Hi-DPI: render at 1x/devicePixelRatio (clamped to 2x) so pixels
+    // stay crisp on Retina and phones. Combined with MSAA in the post pipeline.
+    this.engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, 2));
 
     this.scene = new Scene(this.engine);
     // Deep charcoal / emerald backdrop
     this.scene.clearColor = Color4.FromHexString('#050807');
+
+    this._setupEnvironment();
 
     this._setupLighting();
     this._setupShadows();
@@ -51,19 +61,50 @@ export default class CoreEngine {
     });
   }
 
+  _setupEnvironment() {
+    // PBR Image-Based Lighting: metallic/rough surfaces on TRELLIS.2-loaded
+    // .glb models pick up realistic specular highlights. Best-effort: if the
+    // environment file cannot be fetched the scene still renders with the
+    // authored lights below.
+    try {
+      this.scene.environmentTexture = CubeTexture.CreateFromPrefilteredData(
+        ENVIRONMENT_URL, this.scene,
+      );
+      if (typeof this.scene.environmentIntensity !== 'undefined') {
+        this.scene.environmentIntensity = 1.15;
+      }
+    } catch (_) { /* keep the scene playable without IBL */ }
+  }
+
   _setupLighting() {
     const hemi = new HemisphericLight('hemi', new Vector3(0, 1, 0), this.scene);
-    hemi.intensity = 0.6;
-    hemi.diffuse = new Color3(0.36, 0.6, 0.4);      // muted emerald sky
+    hemi.intensity = 0.65;
+    hemi.diffuse = new Color3(0.38, 0.62, 0.42);     // muted emerald sky
     hemi.groundColor = new Color3(0.02, 0.05, 0.03);
     hemi.specular = new Color3(0.1, 0.2, 0.12);
 
+    // Cool-emerald hemispheric fill from a lower angle so dark silhouettes
+    // pick up a subtle emerald tint instead of going fully black.
+    const fill = new HemisphericLight('emeraldFill', new Vector3(0.4, 1, 0.5), this.scene);
+    fill.intensity = 0.35;
+    fill.diffuse = new Color3(0.16, 0.45, 0.30);
+    fill.groundColor = new Color3(0.02, 0.05, 0.04);
+    fill.specular = new Color3(0.06, 0.18, 0.12);
+
     const sun = new DirectionalLight('sun', new Vector3(-0.35, -1, -0.22), this.scene);
-    sun.intensity = 1.05;
-    sun.diffuse = new Color3(0.92, 0.98, 0.9);
-    sun.specular = new Color3(0.2, 0.25, 0.22);
+    sun.intensity = 1.35;
+    sun.diffuse = new Color3(0.94, 0.99, 0.92);
+    sun.specular = new Color3(0.28, 0.32, 0.26);
     sun.position = new Vector3(-14, 22, -10);
     this.sun = sun;
+
+    // Subtle rim light from behind the battlefield so dark silhouettes pop
+    // against the #050807 terrain (cool emerald).
+    const rim = new DirectionalLight('rim', new Vector3(0.35, -0.9, 0.55), this.scene);
+    rim.intensity = 0.55;
+    rim.diffuse = new Color3(0.35, 0.95, 0.6);
+    rim.specular = new Color3(0.35, 0.9, 0.55);
+    rim.position = new Vector3(10, 16, 14);
   }
 
   _setupShadows() {

@@ -1,22 +1,25 @@
 /**
- * AssetLoader: normalized 1.0-tile PBR TRELLIS .glb loader with
- * procedural fallback meshes.
+ * AssetLoader: normalized PBR TRELLIS .glb loader with procedural fallback
+ * meshes.
  *
  * Every asset is normalized to a 1.0-world-unit footprint:
  *   - bounding box scaled uniformly to fit 1.0 world unit
  *   - pivot moved to bottom-center (y = 0)
  *   - yaw reset so the model faces +Z
  *
- * `assets/manifest.json` (optional) may override the default file names
- * and head-node names per asset key.
+ * `assets/manifest.json` (optional) may override the default file names,
+ * head-node names, and the per-asset `scale` / `y_offset` / `rotation_y`
+ * calibration entries per asset key. Calibrated `scale` is applied on top
+ * of the normalization (e.g. a 1.7x hero core), `y_offset` shifts the model
+ * vertically, and `rotation_y` (radians) is added to the loaded yaw.
  *
- * When a .glb file is missing or fails to load, a distinct glowing
- * procedural fallback mesh is used so the game is fully playable without
- * any asset pipeline.
+ * When a .glb file is missing or fails to load, a distinct procedural
+ * fallback mesh is used so the game is fully playable without any asset
+ * pipeline.
  */
 
 import {
-  MeshBuilder, StandardMaterial, Color3, Vector3, TransformNode,
+  MeshBuilder, StandardMaterial, Color3, Vector3, TransformNode, Quaternion,
 } from '@babylonjs/core';
 import { GLTF2 } from '@babylonjs/loaders';
 
@@ -29,8 +32,15 @@ const DEFAULT_ASSET_MAP = {
   gold_deposit: 'gold_deposit.glb',
   gold_extractor: 'gold_extractor.glb',
   laser_turret: 'turret_laser.glb',
+  turret_laser: 'turret_laser.glb',
   pulse_cannon: 'turret_pulse.glb',
   zombie_shambler: 'zombie_shambler.glb',
+  prop_debris: 'prop_debris.glb',
+  prop_tree: 'prop_tree.glb',
+  prop_house: 'prop_house.glb',
+  prop_car: 'prop_car.glb',
+  prop_wall: 'prop_wall.glb',
+  prop_rock: 'prop_rock.glb',
   zombie_runner: 'zombie_runner.glb',
   zombie_brute: 'zombie_brute.glb',
   zombie_spitter: 'zombie_spitter.glb',
@@ -88,9 +98,16 @@ export default class AssetLoader {
     const manifest = this.manifest || {};
     const entry = manifest[key];
     const isObject = entry !== null && typeof entry === 'object';
-    const file = (isObject && entry.file) || manifest[`${key}_file`] || DEFAULT_ASSET_MAP[key] || `${key}.glb`;
+    // A manifest entry with "file": null explicitly declares fallback-only
+    // (no fetch — used for prop .glbs that are not generated yet).
+    const file = (isObject && entry.file !== undefined)
+      ? entry.file
+      : (manifest[`${key}_file`] || DEFAULT_ASSET_MAP[key] || `${key}.glb`);
     const head = (isObject && entry.head) || null;
-    return { file, head };
+    const scale = (isObject && Number(entry.scale)) || 1.0;
+    const yOffset = (isObject && Number(entry.y_offset)) || 0.0;
+    const rotationY = (isObject && Number(entry.rotation_y)) || 0.0;
+    return { file, head, scale, yOffset, rotationY };
   }
 
   /** Load (or fetch) one asset. */
@@ -109,6 +126,31 @@ export default class AssetLoader {
   async loadAll(keys) {
     const unique = [...new Set(keys)];
     await Promise.all(unique.map((k) => this.ensure(k).catch(() => null)));
+  }
+
+  /**
+   * Preload assets with progress callbacks (used by the "LOADING ASSETS"
+   * overlay). Reports { completed, total, key } as each asset resolves.
+   * Individual asset failures are swallowed so the overlay can always
+   * complete — the fallback mesh is used for those keys.
+   */
+  async loadAssetsWithProgress(keys, onProgress) {
+    const unique = [...new Set(keys)];
+    const total = unique.length;
+    const assets = new Map();
+    let completed = 0;
+    const report = (key) => {
+      completed += 1;
+      try { onProgress?.({ key, completed, total, assets: new Map(assets) }); } catch (_) { /* noop */ }
+    };
+    onProgress?.({ key: null, completed, total, assets: new Map(assets) });
+    await Promise.all(unique.map(async (key) => {
+      try {
+        assets.set(key, await this.ensure(key));
+      } catch (_) { /* fallback — key absent */ }
+      report(key);
+    }));
+    return assets;
   }
 
   /**
@@ -136,27 +178,29 @@ export default class AssetLoader {
 
   async _loadAsset(key) {
     await this.loadManifest();
-    const { file, head } = this._assetConfig(key);
+    const { file, head, scale, yOffset, rotationY } = this._assetConfig(key);
 
     let loaded = null;
-    try {
-      loaded = await this._loadGlb(file);
-    } catch (_) {
-      loaded = null;
+    if (file) {
+      try {
+        loaded = await this._loadGlb(file);
+      } catch (_) {
+        loaded = null;
+      }
     }
 
     if (loaded && loaded.meshes && loaded.meshes.length) {
       try {
-        return this._normalize(loaded, key, head);
+        return this._normalize(loaded, key, head, { scale, yOffset, rotationY });
       } catch (err) {
         console.warn('biodefense: .glb normalization failed for', key, err);
       }
     }
-    return this._buildFallback(key);
+    return this._buildFallback(key, { scale, yOffset, rotationY });
   }
 
   /** Scale, re-pivot and orient a loaded .glb to the 1.0-unit tile footprint. */
-  _normalize(loaded, key, headName) {
+  _normalize(loaded, key, headName, calibration = {}) {
     const meshes = loaded.meshes || [];
     if (!meshes.length) throw new Error('no meshes');
     const root = this._findRoot(meshes);
@@ -178,6 +222,27 @@ export default class AssetLoader {
 
     // Uniform scale on the root; the z-flip is preserved by scaleInPlace.
     root.scaling.scaleInPlace(scale);
+
+    // Per-asset calibration overlays the normalization: the manifest's scale
+    // is a multiplier on top of the normalized footprint, rotation_y is added
+    // to the loaded yaw and y_offset shifts the model vertically from the
+    // bottom-center pivot.
+    const manifestScale = calibration.scale ?? 1.0;
+    const rotationY = calibration.rotationY ?? 0.0;
+    const yOffset = calibration.yOffset ?? 0.0;
+    if (manifestScale !== 1.0) {
+      root.scaling.scaleInPlace(manifestScale);
+    }
+    if (rotationY !== 0.0) {
+      // The AUTO-imported .glb keeps its yaw as a rotationQuaternion (the
+      // glTF conversion bakes the 180° handedness rotation in), and Babylon
+      // ignores Euler `rotation.y` mutations when a quaternion is set — so
+      // the manifest offset is applied through the quaternion path instead.
+      const loadedYaw = root.rotationQuaternion
+        ? root.rotationQuaternion.toEulerAngles().y
+        : root.rotation.y;
+      root.rotationQuaternion = Quaternion.RotationYawPitchRoll(loadedYaw + rotationY, 0, 0);
+    }
     root.computeWorldMatrix(true);
 
     // Re-pivot: bottom-center of the scaled model at (0, 0, 0). Position is
@@ -190,10 +255,15 @@ export default class AssetLoader {
     };
     root.position.set(
       root.position.x - (post.min.x + post.max.x) / 2,
-      root.position.y - post.min.y,
+      root.position.y - post.min.y + yOffset,
       root.position.z - (post.min.z + post.max.z) / 2,
     );
     root.computeWorldMatrix(true);
+    // Bottom-pivot offsets the instance path needs to re-place the raw
+    // (un-wrappered) source mesh in world space.
+    const pivotX = root.position.x;
+    const pivotY = root.position.y;
+    const pivotZ = root.position.z;
 
     // The original asset root stays in the scene only as a template source
     // for clone() calls — hide it, otherwise the raw asset would render at
@@ -207,9 +277,25 @@ export default class AssetLoader {
       if (KNOWN_ANIMATIONS.includes(name)) animations[name] = group;
     }
 
-    const head = headName
-      ? root.getChildTransformNodes(true).find((n) => n.name === headName) ?? null
-      : this._findHead(root);
+    // Loaded PBR meshes: shadows on, readable accent boosted for the core.
+    for (const mesh of meshes) {
+      mesh.castShadows = true;
+      mesh.receiveShadows = true;
+    }
+    if (key === 'core') this._applyCoreAccent(meshes);
+
+    const allNodes = root.getChildTransformNodes(true);
+    let head = null;
+    if (headName) {
+      const want = headName.toLowerCase();
+      head = allNodes.find((n) => n.name === headName || n.name.toLowerCase().includes(want)) ?? null;
+    }
+    if (!head) {
+      // robust fallback: prefer an explicit "head" node even under a wrapper
+      // root, then the legacy pattern match.
+      head = allNodes.find((n) => (n.name ?? '').toLowerCase().includes('head')) ?? null;
+    }
+    if (!head) head = this._findHead(root);
 
     return {
       key,
@@ -222,7 +308,28 @@ export default class AssetLoader {
       head,
       boundingHeight: fitExtent.y,
       boundingRadius: Math.max(fitExtent.x, fitExtent.z) / 2,
+      scale: (1.0 / Math.max(preExtent.x, preExtent.y, preExtent.z, 0.0001)) * manifestScale,
+      rotation_y: rotationY,
+      y_offset: yOffset,
+      pivot_x: pivotX,
+      pivot_y: pivotY,
+      pivot_z: pivotZ,
     };
+  }
+
+  /** Neon-green emissive boost so the reactor core visibly glows against the dark terrain. */
+  _applyCoreAccent(meshes) {
+    const accent = new Color3(0.08, 0.48, 0.22);
+    for (const mesh of meshes) {
+      const mat = mesh.material;
+      if (!mat || !mat.emissiveColor) continue;
+      const existing = mat.emissiveColor;
+      mat.emissiveColor = new Color3(
+        Math.max(existing.r, accent.r),
+        Math.max(existing.g, accent.g),
+        Math.max(existing.b, accent.b),
+      );
+    }
   }
 
   _findRoot(meshes) {
@@ -241,13 +348,25 @@ export default class AssetLoader {
 
   /* ---------------- procedural fallback meshes ---------------- */
 
-  _buildFallback(key) {
+  _buildFallback(key, calibration = {}) {
+    const scale = calibration.scale ?? 1.0;
+    const rotationY = calibration.rotationY ?? 0.0;
+    const yOffset = calibration.yOffset ?? 0.0;
     const root = new TransformNode(`${key}-fallback-root`, this.scene);
+    root.rotation.y = rotationY;
+    if (scale !== 1.0) root.scaling.setAll(scale);
+    root.position.y = yOffset;
+    // The fallback root only exists as a template source for clone()/
+    // InstancedMesh calls — never render the raw template itself.
+    root.setEnabled(false);
     const spec = this._fallbackSpec(key);
     const meshes = [];
-    for (const specMesh of spec.meshes) {
-      const mesh = specMesh();
+    for (const build of spec.meshes) {
+      const mesh = build();
       mesh.parent = root;
+      mesh.isPickable = false;
+      mesh.castShadows = true;
+      mesh.receiveShadows = true;
       meshes.push(mesh);
     }
     return {
@@ -261,6 +380,12 @@ export default class AssetLoader {
       head: null,
       boundingHeight: 1.0,
       boundingRadius: 0.5,
+      scale,
+      rotation_y: rotationY,
+      y_offset: yOffset,
+      pivot_x: 0.0,
+      pivot_y: 0.0,
+      pivot_z: 0.0,
     };
   }
 
@@ -386,6 +511,87 @@ export default class AssetLoader {
           () => box(`${key}-arm`, 0.14, 0.4, 0.14, mat, -w / 2 - 0.06, h * 0.45, 0),
           () => box(`${key}-arm2`, 0.14, 0.4, 0.14, mat, w / 2 + 0.06, h * 0.45, 0),
         ],
+      };
+    }
+
+    // ——— stationary environment props: distinct single-mesh silhouettes ———
+    const rust = new Color3(0.19, 0.09, 0.05);
+    const charcoal = new Color3(0.07, 0.08, 0.07);
+    const wreckMat = (name) => makeMat(charcoal, new Color3(0.28, 0.10, 0.03));
+
+    if (key === 'prop_debris') {
+      // jagged rubble: rough squashed shard
+      const mat = makeMat(rust, new Color3(0.30, 0.10, 0.03));
+      return {
+        meshes: [() => {
+          const mesh = MeshBuilder.CreateSphere(`${key}-rubble`, { diameter: 0.62, segments: 5 }, this.scene);
+          mesh.material = mat;
+          mesh.position.set(0, 0.14, 0);
+          mesh.scaling.set(1.0, 0.45, 0.8);
+          return mesh;
+        }],
+      };
+    }
+    if (key === 'prop_tree') {
+      // twisted dead tree: leaning tapered trunk
+      const mat = wreckMat(`${key}-mat`);
+      return {
+        meshes: [() => {
+          const mesh = MeshBuilder.CreateCylinder(`${key}-trunk`, { diameterTop: 0.06, diameter: 0.34, height: 0.92, tessellation: 9 }, this.scene);
+          mesh.material = mat;
+          mesh.position.set(0, 0.46, 0);
+          mesh.rotation.z = 0.22;
+          return mesh;
+        }],
+      };
+    }
+    if (key === 'prop_house') {
+      // ruined house: single collapsed-block silhouette
+      const mat = makeMat(new Color3(0.12, 0.10, 0.08), new Color3(0.20, 0.14, 0.06));
+      return {
+        meshes: [() => {
+          const mesh = MeshBuilder.CreateBox(`${key}-walls`, { width: 0.95, height: 0.5, depth: 0.8 }, this.scene);
+          mesh.material = mat;
+          mesh.position.set(0, 0.25, 0);
+          return mesh;
+        }],
+      };
+    }
+    if (key === 'prop_car') {
+      // charred car chassis: wide low wreck
+      const mat = wreckMat(`${key}-mat`);
+      return {
+        meshes: [() => {
+          const mesh = MeshBuilder.CreateBox(`${key}-chassis`, { width: 1.02, height: 0.3, depth: 0.46 }, this.scene);
+          mesh.material = mat;
+          mesh.position.set(0, 0.15, 0);
+          return mesh;
+        }],
+      };
+    }
+    if (key === 'prop_wall') {
+      // cracked concrete wall block: wide flat slab
+      const mat = makeMat(new Color3(0.11, 0.11, 0.11), new Color3(0.16, 0.16, 0.16));
+      return {
+        meshes: [() => {
+          const mesh = MeshBuilder.CreateBox(`${key}-slab`, { width: 1.3, height: 0.58, depth: 0.3 }, this.scene);
+          mesh.material = mat;
+          mesh.position.set(0, 0.29, 0);
+          return mesh;
+        }],
+      };
+    }
+    if (key === 'prop_rock') {
+      // jagged rock: rough squashed boulder
+      const mat = makeMat(new Color3(0.09, 0.09, 0.10), new Color3(0.12, 0.12, 0.14));
+      return {
+        meshes: [() => {
+          const mesh = MeshBuilder.CreateSphere(`${key}-rock`, { diameter: 0.68, segments: 4 }, this.scene);
+          mesh.material = mat;
+          mesh.position.set(0, 0.24, 0);
+          mesh.scaling.set(1.0, 0.7, 0.85);
+          return mesh;
+        }],
       };
     }
 

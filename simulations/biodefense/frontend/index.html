@@ -295,6 +295,66 @@
   @media (max-width: 420px) {
     .brand h1 { font-size: 0.72rem; }
   }
+
+  /* ---- preload / loading overlay ---- */
+  #loading-overlay {
+    position: fixed; inset: 0; z-index: 1000;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at 50% 42%, #0b1f10 0%, #050b06 62%, #020402 100%);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    opacity: 1;
+    transition: opacity 0.45s ease, visibility 0.45s ease;
+  }
+  #loading-overlay.hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .loading-panel {
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+    padding: 30px 34px; width: min(440px, 88vw);
+    border: 1px solid rgba(57,255,106,0.28); border-radius: 12px;
+    background: linear-gradient(180deg, rgba(9,22,12,0.92), rgba(4,9,5,0.94));
+    box-shadow: 0 0 0 1px rgba(0,0,0,0.7), 0 30px 70px rgba(0,0,0,0.55), 0 0 44px rgba(57,255,106,0.10), inset 0 1px 0 rgba(57,255,106,0.08);
+    box-sizing: border-box;
+  }
+  .loading-title {
+    color: var(--accent); font-family: var(--mono); font-size: 0.82rem;
+    font-weight: 800; letter-spacing: 0.32em; text-transform: uppercase;
+    text-shadow: 0 0 16px rgba(57,255,106,0.55);
+    text-align: center;
+  }
+  .loading-bar {
+    width: 100%; height: 10px; border-radius: 999px; overflow: hidden;
+    background: rgba(0,0,0,0.55); border: 1px solid rgba(57,255,106,0.24);
+  }
+  .loading-fill {
+    height: 100%; width: 0%; border-radius: 999px;
+    background: linear-gradient(90deg, #0d3d16, var(--accent) 65%, #b6ffcc);
+    box-shadow: 0 0 14px rgba(57,255,106,0.55);
+    transition: width 0.18s ease;
+  }
+  .loading-meta {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: 100%; font-family: var(--mono); font-size: 0.58rem;
+    color: var(--muted); letter-spacing: 0.16em; text-transform: uppercase;
+  }
+  .loading-meta .count { color: var(--accent); letter-spacing: 0.1em; }
+  .loading-detail {
+    font-family: var(--mono); font-size: 0.6rem; letter-spacing: 0.12em;
+    text-transform: uppercase; color: #6fa47c; text-align: center; min-height: 1em;
+  }
+  .loading-spinner {
+    width: 34px; height: 34px; border-radius: 50%; border: 2px solid rgba(57,255,106,0.18);
+    border-top-color: var(--accent); animation: loading-spin 0.9s linear infinite;
+    box-shadow: 0 0 18px rgba(57,255,106,0.22);
+  }
+  @keyframes loading-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    .loading-spinner { animation: none; }
+    .loading-fill { transition: none; }
+  }
 </style>
 </head>
 <body>
@@ -384,6 +444,16 @@
         <button class="primary" id="btn-phase-reset">Play Again</button>
         <button id="btn-phase-close2">Continue</button>
       </div>
+    </div>
+  </div>
+
+  <div id="loading-overlay" role="status" aria-live="polite" aria-label="Loading assets">
+    <div class="loading-panel">
+      <div class="loading-spinner" aria-hidden="true"></div>
+      <div class="loading-title">LOADING ASSETS…</div>
+      <div class="loading-bar" aria-hidden="true"><div id="loading-fill" class="loading-fill"></div></div>
+      <div class="loading-meta"><span id="loading-status">Preparing…</span><span class="count" id="loading-count">0 / 0</span></div>
+      <div class="loading-detail" id="loading-detail" aria-hidden="true"></div>
     </div>
   </div>
 </div>

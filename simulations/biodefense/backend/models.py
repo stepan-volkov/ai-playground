@@ -5,7 +5,7 @@ state responses and the persisted snapshot. Everything in this module is a
 plain data model: no Flask, no physics, no I/O.
 """
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from simulations.biodefense.backend.config import (BUILDING_DEFS,
                                                    CORE_UPGRADES, ZOMBIE_TYPES,
@@ -34,6 +34,50 @@ class GoldDeposit(_StrictBase):
     x: int
     y: int
     amount: int
+
+
+class StationaryProp(_StrictBase):
+    """A stationary environment prop (debris, dead tree, ruined house,
+    burned-out car, cracked concrete wall, rock).
+
+    Routed through the same strict contracts as obstacles; kept separate so
+    scenery can be layered in without touching pathfinding guarantees.
+    ``rotation_y`` is in radians; the frontend applies it directly to the
+    instanced mesh (wall/car alignment along roads) or ignores it only for
+    organic props with no explicit override.
+    """
+
+    x: int
+    y: int
+    prop_type: str
+    glb_key: str
+    rotation_y: float = 0.0
+    blocking: bool = True
+
+    @field_validator("prop_type")
+    @classmethod
+    def _validate_prop_type(cls, value: str) -> str:
+        allowed = {"debris", "tree", "house", "car", "wall", "rock"}
+        if value not in allowed:
+            raise ValueError(
+                f"unknown prop_type: {value!r} (allowed: {sorted(allowed)})")
+        return value
+
+    @field_validator("glb_key")
+    @classmethod
+    def _validate_glb_key(cls, value: str) -> str:
+        if not value.startswith("prop_"):
+            raise ValueError("glb_key must be a prop_* asset key")
+        return value
+
+    @model_validator(mode="after")
+    def _check_glb_key_matches_type(self) -> "StationaryProp":
+        expected = f"prop_{self.prop_type}"
+        if self.glb_key != expected:
+            raise ValueError(
+                f"glb_key must be {expected!r} for prop_type "
+                f"{self.prop_type!r}")
+        return self
 
 
 class CommandCore(_StrictBase):
@@ -96,8 +140,14 @@ class WaveState(_StrictBase):
 
 
 class CombatEvent(_StrictBase):
-    """Transient one-shot event (hits, kills, bites). Not persisted."""
+    """Transient one-shot event (hits, kills, bites). Not persisted.
 
+    ``id`` is a monotonic per-instance sequence (assigned by the simulation
+    in ``_emit``, never reused) so clients can deduplicate the retained
+    window of events across polls.
+    """
+
+    id: int = 0
     tick: int
     event: str
     source_id: int | None = None

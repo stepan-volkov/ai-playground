@@ -40,6 +40,9 @@ REPAIR_DELAY_SEC = 2.0
 BITE_INTERVAL_SEC = 1.0
 ZOMBIE_ATTACK_RANGE = 1.35
 MAX_EVENTS = 25
+# Keep CombatEvents in the /state payload briefly enough for a ~20 Hz client
+# poll (50 ms) to receive every shot: 15 ticks = 0.25 s at 60 Hz.
+EVENT_RETENTION_TICKS = 15
 
 _REPAIR_TICKS = int(REPAIR_DELAY_SEC * TICK_RATE)
 
@@ -85,6 +88,8 @@ class BiodefenseSimulation:
         )
         self.fog_version = 0
         self._events: list[CombatEvent] = []
+        if not hasattr(self, '_next_event_id'):
+            self._next_event_id = 1
         self._next_building_id = 1
         self._next_zombie_id = 1
         self._spawn_index = 0
@@ -144,8 +149,20 @@ class BiodefenseSimulation:
 
     # -- events / markers
 
+    def _fresh_events(self) -> list[CombatEvent]:
+        """Events retained in the /state payload: the just-emitted window."""
+        cutoff = self.tick - EVENT_RETENTION_TICKS
+        return [e for e in self._events if e.tick >= cutoff]
+
     def _emit(self, event: CombatEvent) -> None:
+        # Monotonic id lets the client deduplicate the retained window of
+        # events across polls (each event would otherwise repeat for up to
+        # EVENT_RETENTION_TICKS / 60 s).
+        event.id = self._next_event_id
+        self._next_event_id += 1
         self._events.append(event)
+        cutoff = self.tick - EVENT_RETENTION_TICKS
+        self._events = [e for e in self._events if e.tick >= cutoff]
         if len(self._events) > MAX_EVENTS:
             del self._events[: len(self._events) - MAX_EVENTS]
 
@@ -552,7 +569,7 @@ class BiodefenseSimulation:
             "fog_mask_base64": mask,
             "fog_version": version,
             "threat_markers": [m.model_dump() for m in self._threat_markers()],
-            "events": [e.model_dump() for e in self._events],
+            "events": [e.model_dump() for e in self._fresh_events()],
         }
 
     def export_snapshot(self) -> dict:

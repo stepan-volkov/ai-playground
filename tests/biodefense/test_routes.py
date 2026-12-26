@@ -115,3 +115,19 @@ def test_saves_invalid_slot_id(client):
     resp = client.post("/biodefense/saves",
                        json={"op": "save", "slot_id": "bad/slot"})
     assert resp.status_code == 400
+
+
+def test_map_includes_props(client):
+    resp = client.get("/biodefense/map")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert "props" in data
+    assert isinstance(data["props"], list)
+    assert data["props"], "expected sample props on the active map"
+    for prop in data["props"]:
+        assert prop["glb_key"].startswith("prop_")
+        assert prop["prop_type"] in {
+            "debris", "tree", "house", "car", "wall", "rock"}
+        assert prop["glb_key"] == f"prop_{prop['prop_type']}"
+        assert "rotation_y" in prop
+        assert "blocking" in prop

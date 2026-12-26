@@ -54,6 +54,7 @@ def get_map():
             "starting_gold": map_preset.starting_gold,
             "obstacles": [o.model_dump() for o in map_preset.obstacles],
             "deposits": [d.model_dump() for d in map_preset.gold_deposits],
+            "props": [p.model_dump() for p in map_preset.props],
             "spawn_zones": [
                 {
                     "id": z.id,

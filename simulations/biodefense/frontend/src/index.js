@@ -58,6 +58,8 @@ const postFX = new PostFXPipeline(engine.scene, cameraRig.camera);
 const shaderManager = new ShaderManager(engine.scene, engine.ground);
 const assetLoader = new AssetLoader(engine.scene);
 const renderer = new EntityRenderer(engine.scene);
+// Neon reactor core, laser rays and sparks bloom through this layer.
+renderer.setGlowLayer(postFX.glow);
 const synth = new SoundSynth();
 synth.attachUnlock(canvas);
 
@@ -730,16 +732,37 @@ async function loadConfig() {
   return config;
 }
 
+function updateLoadingOverlay({ key, completed, total }) {
+  const fill = $('loading-fill');
+  const status = $('loading-status');
+  const detail = $('loading-detail');
+  const count = $('loading-count');
+  const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+  if (fill) fill.style.width = `${pct}%`;
+  if (count) count.textContent = `${completed} / ${total}`;
+  if (status) status.textContent = completed <= 0 ? 'Preparing…' : `Assets loaded ${pct}%`;
+  if (detail) detail.textContent = key ? `Decrypting ${key}…` : (total > 0 ? `${total} assets in queue` : '');
+}
+
+function showLoadingOverlay() {
+  const overlay = $('loading-overlay');
+  if (!overlay) return;
+  overlay.classList.remove('hidden');
+}
+
+function hideLoadingOverlay() {
+  const overlay = $('loading-overlay');
+  if (!overlay) return;
+  overlay.classList.add('hidden');
+}
+
 async function loadAssets() {
-  const keys = ['core', 'barricade', 'radar_beacon', 'gold_extractor', 'laser_turret', 'pulse_cannon'];
-  const assets = new Map();
-  await Promise.all(keys.map(async (key) => {
-    try {
-      const asset = await assetLoader.ensure(key);
-      if (asset) assets.set(key, asset);
-    } catch (_) { /* fallback */ }
-  }));
-  return assets;
+  const keys = [
+    'core', 'barricade', 'radar_beacon', 'gold_extractor', 'laser_turret', 'pulse_cannon',
+    'turret_laser', 'zombie_shambler',
+    'prop_debris', 'prop_tree', 'prop_house', 'prop_car', 'prop_wall', 'prop_rock',
+  ];
+  return await assetLoader.loadAssetsWithProgress(keys, (info) => updateLoadingOverlay(info));
 }
 
 function buildBuildButtons() {
@@ -921,6 +944,7 @@ function applyState(state) {
   renderer.syncZombies(state.zombies ?? [], revealed);
   renderer.syncDeposits(revealed);
   renderer.syncObstacles(revealed);
+  renderer.syncProps(revealed);
   renderer.syncThreatMarkers(state.threat_markers ?? []);
 
   shaderManager.updateFog(state.fog_mask_base64, state.fog_version);
@@ -961,13 +985,20 @@ function applyState(state) {
 
 function processEvents(state) {
   const events = state?.events ?? [];
+  // Dedup by the monotonic server event id; fall back to content key for pre-id payloads.
+  const fresh = [];
   for (const ev of events) {
-    const key = `${ev.tick}|${ev.event}|${ev.source_id}|${ev.target_id}|${ev.damage}|${ev.gold_gained}`;
+    const key = ev.id ? `id:${ev.id}` : `${ev.tick}|${ev.event}|${ev.source_id}|${ev.target_id}|${ev.damage}|${ev.gold_gained}`;
     if (eventsSeen.has(key)) continue;
     eventsSeen.add(key);
-    handleCombatEvent(ev, state);
+    fresh.push(ev);
   }
   if (eventsSeen.size > 400) eventsSeen = new Set([...eventsSeen].slice(-200));
+  if (!fresh.length) return;
+  // Render fresh shots/kills/effects — the server retention window means each
+  // event can arrive in up to 5 fresh polls, so do not announce effects twice.
+  renderer.syncEvents(fresh, state);
+  for (const ev of fresh) handleCombatEvent(ev, state);
 }
 
 function handleCombatEvent(ev, state) {
@@ -1021,9 +1052,11 @@ window.addEventListener('beforeunload', () => {
 /* ------------------------------------------------------------- init */
 
 async function boot() {
+  showLoadingOverlay();
   try {
     await Promise.all([loadConfig(), loadMapData()]);
   } catch (err) {
+    hideLoadingOverlay();
     showBanner(`Backend unreachable: ${err.message ?? err}`, true, 6000);
     return;
   }
@@ -1031,7 +1064,11 @@ async function boot() {
   buildBuildButtons();
   buildMapSelect();
 
-  const assets = await loadAssets();
+  let assets = new Map();
+  try {
+    assets = await loadAssets();
+  } catch (_) { assets = new Map(); }
+  hideLoadingOverlay();
   renderer.setAssets(assets);
   renderer.setConfig(config);
   if (mapData) renderer.setMap(mapData, config?.map_id ?? mapData.id);

@@ -197,7 +197,7 @@ BUILDING_DEFS: dict[str, BuildingDef] = {
             description="Fast single-target beam.",
             tiers={
                 1: _t(1, 90, 220, 0.5, 5.5, 6.0, 14.0, 1.6, 0.0,
-                      "laser_turret"),
+                      "turret_laser"),
                 2: _t(2, 160, 320, 1.0, 7.0, 7.0, 28.0, 1.8, 0.0,
                       "laser_turret"),
                 3: _t(3, 280, 450, 1.5, 8.0, 8.0, 52.0, 2.0, 0.0,
