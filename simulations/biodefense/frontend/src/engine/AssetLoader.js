@@ -57,6 +57,11 @@ const DEFAULT_ASSET_MAP = {
 const HEAD_NAME_PATTERN = /(head|turret|gun|barrel|muzzle)/i;
 const KNOWN_ANIMATIONS = ['idle', 'walk', 'attack', 'fire', 'death'];
 
+// Keys whose head node carries a barrel: the loader records a muzzle-tip
+// offset (head-local space) so EntityRenderer can hang the emissive optic,
+// muzzle light and recoil axis off the exact barrel end.
+const TURRET_KEYS = new Set(['laser_turret', 'turret_laser', 'pulse_cannon']);
+
 const ZOMBIE_TINTS = {
   shambler: '#4daf4a',
   runner: '#a3e635',
@@ -281,6 +286,25 @@ export default class AssetLoader {
     for (const mesh of meshes) {
       mesh.castShadows = true;
       mesh.receiveShadows = true;
+      const mat = mesh.material;
+      // The scene carries several dynamic point lights (core reactor, turret
+      // muzzles, flash pulses); raise the per-material cap so Babylon does
+      // not silently drop lights beyond the default limit of four.
+      if (mat && typeof mat.maxSimultaneousLights === 'number') {
+        mat.maxSimultaneousLights = 12;
+      }
+      // Degenerate exporter material (metallic=1, roughness=1) is a
+      // fully-rough metal: zero diffuse lobe, so under the night IBL it
+      // renders as a pure black silhouette no matter what the albedo
+      // texture holds. Remap to plausible gunmetal so turrets/props read
+      // under moonlight; the tint multiplies the albedo texture when one
+      // is present.
+      if (mat && mat.getClassName?.() === 'PBRMaterial'
+          && mat.metallic >= 0.99 && mat.roughness >= 0.99) {
+        mat.metallic = 0.62;
+        mat.roughness = 0.55;
+        mat.albedoColor = new Color3(0.34, 0.36, 0.38);
+      }
     }
     if (key === 'core') this._applyCoreAccent(meshes);
 
@@ -297,6 +321,12 @@ export default class AssetLoader {
     }
     if (!head) head = this._findHead(root);
 
+    // Turrets get a muzzle-tip offset in head-local space so the renderer can
+    // register the emissive optic exactly at the barrel end.
+    const muzzleLocal = TURRET_KEYS.has(key) && head
+      ? this._computeMuzzleLocal(head)
+      : null;
+
     return {
       key,
       file: this._assetConfig(key).file,
@@ -306,6 +336,7 @@ export default class AssetLoader {
       meshes,
       animations,
       head,
+      muzzle_local: muzzleLocal,
       boundingHeight: fitExtent.y,
       boundingRadius: Math.max(fitExtent.x, fitExtent.z) / 2,
       scale: (1.0 / Math.max(preExtent.x, preExtent.y, preExtent.z, 0.0001)) * manifestScale,
@@ -315,6 +346,38 @@ export default class AssetLoader {
       pivot_y: pivotY,
       pivot_z: pivotZ,
     };
+  }
+
+  /**
+   * Barrel-tip position in the head node's local frame: the corner of the
+   * bounds source's world AABB that lies furthest along the head's local
+   * +Z (the aiming convention's forward axis). `boundsSource` defaults to
+   * the head hierarchy; fallback turrets pass the whole root so sibling
+   * barrel boxes count toward the tip. Returns null when there is no
+   * meaningful forward extent.
+   */
+  _computeMuzzleLocal(head, boundsSource = null) {
+    try {
+      const source = boundsSource ?? head;
+      source.computeWorldMatrix(true);
+      const bounds = source.getHierarchyBoundingVectors(true);
+      if (!bounds) return null;
+      const inv = head.getWorldMatrix().clone();
+      inv.invert();
+      let best = null;
+      for (const cx of [bounds.min.x, bounds.max.x]) {
+        for (const cy of [bounds.min.y, bounds.max.y]) {
+          for (const cz of [bounds.min.z, bounds.max.z]) {
+            const local = Vector3.TransformCoordinates(new Vector3(cx, cy, cz), inv);
+            if (!best || local.z > best.z) best = local;
+          }
+        }
+      }
+      if (!best || !(best.z > 0.08)) return null;
+      return best;
+    } catch (_) {
+      return null;
+    }
   }
 
   /** Neon-green emissive boost so the reactor core visibly glows against the dark terrain. */
@@ -369,6 +432,23 @@ export default class AssetLoader {
       mesh.receiveShadows = true;
       meshes.push(mesh);
     }
+
+    // Turret fallbacks expose their head node + muzzle tip so EntityRenderer
+    // can register the same idle-glow / recoil FX as loaded .glb turrets.
+    let head = null;
+    let muzzleLocal = null;
+    if (TURRET_KEYS.has(key)) {
+      head = meshes.find((m) => (m.name ?? '').includes('-head')) ?? null;
+      if (head) {
+        // The root is hidden as a template source; enable it momentarily so
+        // the world-matrix-based muzzle computation sees real transforms.
+        const wasEnabled = root.isEnabled();
+        root.setEnabled(true);
+        muzzleLocal = this._computeMuzzleLocal(head, root);
+        root.setEnabled(wasEnabled);
+      }
+    }
+
     return {
       key,
       file: null,
@@ -377,7 +457,8 @@ export default class AssetLoader {
       root,
       meshes,
       animations: {},
-      head: null,
+      head,
+      muzzle_local: muzzleLocal,
       boundingHeight: 1.0,
       boundingRadius: 0.5,
       scale,
